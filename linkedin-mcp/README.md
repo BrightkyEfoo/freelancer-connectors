@@ -1,0 +1,65 @@
+# linkedin-mcp
+
+Serveur MCP qui permet à Claude de publier sur **ton profil LinkedIn personnel**, via l'API officielle de LinkedIn (produit « Share on LinkedIn », scope `w_member_social`).
+
+## Outils exposés à Claude
+
+| Outil | Ce qu'il fait |
+|---|---|
+| `linkedin_whoami` | Compte connecté et expiration du token |
+| `linkedin_save_draft` / `linkedin_list_drafts` / `linkedin_delete_draft` | Brouillons gardés en local, rien n'est envoyé |
+| `linkedin_publish_post` | Publie un texte, avec une image ou un lien en option, ou un brouillon via `draft_id` |
+| `linkedin_delete_post` | Supprime un post grâce à son URN |
+
+Claude doit toujours te montrer le texte final et attendre ton OK avant de publier. C'est écrit dans la description de l'outil, et Claude Desktop te demande aussi d'approuver chaque appel.
+
+## Installation (environ 15 minutes, une seule fois)
+
+### 1. Créer l'app LinkedIn
+1. Va sur <https://www.linkedin.com/developers/apps> puis **Create app**.
+2. Renseigne le nom de l'app (par ex. « Brightky Connectors »), une **LinkedIn Page** et un logo. La page est obligatoire : si tu n'en as pas, crée une page entreprise simple, ça prend une minute. Accepte les conditions.
+3. Dans l'onglet **Products**, ajoute ces deux produits, qui sont accordés tout de suite :
+   - **Sign In with LinkedIn using OpenID Connect**
+   - **Share on LinkedIn**
+4. Dans l'onglet **Auth** :
+   - Sous *Authorized redirect URLs*, ajoute `http://localhost:8765/callback`.
+   - Copie le **Client ID** et le **Primary Client Secret**.
+
+### 2. Installer et se connecter
+```bash
+cd linkedin-mcp
+npm install
+cp .env.example .env      # puis colle le Client ID et le Client Secret dedans
+npm run auth              # ouvre LinkedIn dans le navigateur ; accepte l'accès
+```
+Le token est enregistré dans `~/.config/freelancer-connectors/linkedin-token.json` (lisible par toi seul). **Il expire au bout de 60 jours** : il suffit alors de relancer `npm run auth`. LinkedIn ne donne pas de « refresh token » aux apps standard.
+
+### 3. Brancher dans Claude
+**Claude Desktop** : ouvre *Réglages > Développeur > Modifier la config* (`~/Library/Application Support/Claude/claude_desktop_config.json`) et ajoute :
+```json
+{
+  "mcpServers": {
+    "linkedin": {
+      "command": "node",
+      "args": ["/CHEMIN/ABSOLU/linkedin-mcp/dist/index.js"]
+    }
+  }
+}
+```
+Redémarre ensuite Claude Desktop.
+
+**Claude Code** :
+```bash
+claude mcp add linkedin -- node /CHEMIN/ABSOLU/linkedin-mcp/dist/index.js
+```
+
+### 4. Tester
+Dans Claude : « Qui est connecté sur LinkedIn ? », puis « Prépare un brouillon de post sur … », puis « Publie le brouillon en mode CONNECTIONS ». Pour un premier essai discret, publie en `CONNECTIONS` puis supprime le post.
+
+## Bon à savoir
+- Limite de 3 000 caractères par post.
+- Les caractères `( ) [ ] { } < > @ | * _ ~ \` sont échappés automatiquement. Sans ça, LinkedIn coupe le post sans prévenir. Les `#hashtags` restent cliquables.
+- Une image **ou** un lien par post (JPG, PNG ou GIF).
+- Erreur 426 : la version d'API est retirée. Mets `LINKEDIN_VERSION=AAAAMM` (un mois récent) dans l'env du serveur.
+- Erreur 403 : vérifie que le produit « Share on LinkedIn » est bien ajouté, puis relance `npm run auth`.
+- Ce connecteur ne fait **pas** de prospection (recherche, invitations, messages) : l'API officielle ne le permet pas. Ce sera l'étape 3 du plan.
