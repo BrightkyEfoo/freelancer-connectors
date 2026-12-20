@@ -20,6 +20,10 @@ export interface Draft {
   id: string;
   text: string;
   visibility: "PUBLIC" | "CONNECTIONS";
+  media_paths?: string[];
+  media_title?: string;
+  alt_texts?: string[];
+  /** @deprecated v0.1 drafts; read as media_paths */
   image_path?: string;
   image_alt?: string;
   article_url?: string;

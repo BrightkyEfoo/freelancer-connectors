@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { MAX_POST_LENGTH, deletePost, publishPost, requireToken } from "./linkedin.js";
+import { MAX_POST_LENGTH, checkMedia, deletePost, publishPost, requireToken } from "./linkedin.js";
 import { loadDrafts, saveDrafts, loadToken, type Draft } from "./store.js";
 
-const server = new McpServer({ name: "linkedin", version: "0.1.0" });
+const server = new McpServer({ name: "linkedin", version: "0.2.0" });
 
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }] });
 const error = (s: string) => ({ content: [{ type: "text" as const, text: s }], isError: true });
@@ -26,9 +26,17 @@ const visibility = z
 const postFields = {
   text: z.string().min(1).max(MAX_POST_LENGTH).describe("Post text, plain text, line breaks allowed"),
   visibility,
-  image_path: z.string().optional().describe("Absolute path to a local JPG/PNG/GIF to attach"),
-  image_alt: z.string().optional().describe("Alt text for the image"),
-  article_url: z.string().url().optional().describe("Link to share as an article card (not with an image)"),
+  media_paths: z
+    .array(z.string())
+    .max(20)
+    .optional()
+    .describe(
+      "Absolute local paths of files to attach: 1-20 images (JPG/PNG/GIF), OR 1 video (MP4/MOV, max 500 MB), " +
+        "OR 1 document shown as a swipeable carousel (PDF/PPTX/DOCX, max 100 MB). Don't mix kinds."
+    ),
+  media_title: z.string().optional().describe("Title for a video or document; required for a document"),
+  alt_texts: z.array(z.string()).optional().describe("Alt text per image, same order as media_paths"),
+  article_url: z.string().url().optional().describe("Link to share as an article card (not with media)"),
 };
 
 server.registerTool(
@@ -63,8 +71,9 @@ server.registerTool(
       draft_id: z.string().optional().describe("ID of a saved draft to publish (other fields ignored)"),
       text: postFields.text.optional(),
       visibility: postFields.visibility,
-      image_path: postFields.image_path,
-      image_alt: postFields.image_alt,
+      media_paths: postFields.media_paths,
+      media_title: postFields.media_title,
+      alt_texts: postFields.alt_texts,
       article_url: postFields.article_url,
     },
     annotations: { destructiveHint: false, openWorldHint: true },
@@ -77,7 +86,9 @@ server.registerTool(
         drafts = await loadDrafts();
         const d = drafts.find((x) => x.id === args.draft_id);
         if (!d) return error(`No draft with id ${args.draft_id}.`);
-        input = d;
+        input = d.image_path && !d.media_paths
+          ? { ...d, media_paths: [d.image_path], alt_texts: d.image_alt ? [d.image_alt] : undefined }
+          : d;
       } else if (!args.text) {
         return error("Give either text or draft_id.");
       }
@@ -111,6 +122,7 @@ server.registerTool(
   },
   async (args) =>
     run(async () => {
+      checkMedia(args.media_paths, args.article_url);
       const drafts = await loadDrafts();
       const now = new Date().toISOString();
       const existing = args.id ? drafts.find((d) => d.id === args.id) : undefined;
@@ -119,8 +131,9 @@ server.registerTool(
         id: existing?.id ?? randomUUID().slice(0, 8),
         text: args.text,
         visibility: args.visibility,
-        image_path: args.image_path,
-        image_alt: args.image_alt,
+        media_paths: args.media_paths,
+        media_title: args.media_title,
+        alt_texts: args.alt_texts,
         article_url: args.article_url,
         created_at: existing?.created_at ?? now,
         updated_at: now,
@@ -146,7 +159,7 @@ server.registerTool(
           .map(
             (d) =>
               `[${d.id}] ${d.visibility}, updated ${d.updated_at}` +
-              (d.image_path ? `, image: ${d.image_path}` : "") +
+              (d.media_paths?.length ? `, media: ${d.media_paths.join(", ")}` : "") +
               (d.article_url ? `, link: ${d.article_url}` : "") +
               `\n${d.text}`
           )

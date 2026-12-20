@@ -58,40 +58,109 @@ export function escapeCommentary(text: string): string {
   return text.replace(/[\\|{}@\[\]()<>*_~]/g, (c) => `\\${c}`);
 }
 
-const MIME: Record<string, string> = {
+const IMAGE_MIME: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
   ".gif": "image/gif",
 };
+const VIDEO_EXT = new Set([".mp4", ".mov"]);
+const DOC_EXT = new Set([".pdf", ".ppt", ".pptx", ".doc", ".docx"]);
 
-export async function uploadImage(token: StoredToken, path: string): Promise<string> {
-  const mime = MIME[extname(path).toLowerCase()];
-  if (!mime) throw new LinkedInError(`Unsupported image type for ${path}. Use JPG, PNG or GIF.`);
-  const data = await readFile(path);
+export type MediaKind = "image" | "video" | "document";
 
-  const init = await fetch(`${API}/rest/images?action=initializeUpload`, {
+export function mediaKind(path: string): MediaKind {
+  const ext = extname(path).toLowerCase();
+  if (IMAGE_MIME[ext]) return "image";
+  if (VIDEO_EXT.has(ext)) return "video";
+  if (DOC_EXT.has(ext)) return "document";
+  throw new LinkedInError(
+    `Unsupported file type for ${path}. Images: JPG/PNG/GIF. Video: MP4/MOV. Documents (carousel): PDF/PPT(X)/DOC(X).`
+  );
+}
+
+async function initUpload(token: StoredToken, resource: "images" | "documents" | "videos", extra = {}) {
+  const res = await fetch(`${API}/rest/${resource}?action=initializeUpload`, {
     method: "POST",
     headers: headers(token.access_token, { "Content-Type": "application/json" }),
-    body: JSON.stringify({ initializeUploadRequest: { owner: token.person_urn } }),
+    body: JSON.stringify({ initializeUploadRequest: { owner: token.person_urn, ...extra } }),
   });
-  if (!init.ok) await fail(init, "Image upload init");
-  const { value } = (await init.json()) as { value: { uploadUrl: string; image: string } };
+  if (!res.ok) await fail(res, `${resource} upload init`);
+  return ((await res.json()) as { value: any }).value;
+}
 
-  const put = await fetch(value.uploadUrl, {
+async function putBytes(token: StoredToken, url: string, body: Buffer, contentType: string): Promise<Response> {
+  const res = await fetch(url, {
     method: "PUT",
-    headers: { Authorization: `Bearer ${token.access_token}`, "Content-Type": mime },
-    body: data,
+    headers: { Authorization: `Bearer ${token.access_token}`, "Content-Type": contentType },
+    body: new Uint8Array(body),
   });
-  if (!put.ok) await fail(put, "Image upload");
-  return value.image;
+  if (!res.ok) await fail(res, "File upload");
+  return res;
+}
+
+export async function uploadImage(token: StoredToken, path: string): Promise<string> {
+  const mime = IMAGE_MIME[extname(path).toLowerCase()];
+  const data = await readFile(path);
+  const v = await initUpload(token, "images");
+  await putBytes(token, v.uploadUrl, data, mime);
+  return v.image as string;
+}
+
+export async function uploadDocument(token: StoredToken, path: string): Promise<string> {
+  const data = await readFile(path);
+  if (data.length > 100 * 1024 * 1024) throw new LinkedInError("Documents must be under 100 MB.");
+  const v = await initUpload(token, "documents");
+  await putBytes(token, v.uploadUrl, data, "application/octet-stream");
+  return v.document as string;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export async function uploadVideo(token: StoredToken, path: string, waitMs = 180_000): Promise<string> {
+  const data = await readFile(path);
+  if (data.length > 500 * 1024 * 1024) throw new LinkedInError("Videos must be under 500 MB.");
+  const v = await initUpload(token, "videos", {
+    fileSizeBytes: data.length,
+    uploadCaptions: false,
+    uploadThumbnail: false,
+  });
+  const etags: string[] = [];
+  for (const part of v.uploadInstructions as { uploadUrl: string; firstByte: number; lastByte: number }[]) {
+    const res = await putBytes(token, part.uploadUrl, data.subarray(part.firstByte, part.lastByte + 1), "application/octet-stream");
+    const etag = res.headers.get("etag");
+    if (!etag) throw new LinkedInError("Video upload: LinkedIn returned no ETag for a part.");
+    etags.push(etag);
+  }
+  const fin = await fetch(`${API}/rest/videos?action=finalizeUpload`, {
+    method: "POST",
+    headers: headers(token.access_token, { "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      finalizeUploadRequest: { video: v.video, uploadToken: v.uploadToken ?? "", uploadedPartIds: etags },
+    }),
+  });
+  if (!fin.ok) await fail(fin, "Video upload finalize");
+
+  // Wait for LinkedIn to finish processing, otherwise the post can be rejected.
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    const st = await fetch(`${API}/rest/videos/${encodeURIComponent(v.video)}`, { headers: headers(token.access_token) });
+    if (st.ok) {
+      const status = ((await st.json()) as { status?: string }).status;
+      if (status === "AVAILABLE") return v.video;
+      if (status === "PROCESSING_FAILED") throw new LinkedInError("LinkedIn could not process the video.");
+    }
+    await sleep(4000);
+  }
+  throw new LinkedInError("The video is still processing on LinkedIn. Try publishing again in a minute.");
 }
 
 export interface PublishInput {
   text: string;
   visibility: "PUBLIC" | "CONNECTIONS";
-  image_path?: string;
-  image_alt?: string;
+  media_paths?: string[];
+  media_title?: string;
+  alt_texts?: string[];
   article_url?: string;
   article_title?: string;
 }
@@ -101,12 +170,26 @@ export interface PublishResult {
   url: string;
 }
 
+/** Validates the media combination and returns its kind (or null for none). */
+export function checkMedia(paths: string[] = [], article_url?: string): MediaKind | null {
+  if (!paths.length) return null;
+  if (article_url) throw new LinkedInError("A post can have media or an article link, not both.");
+  const kinds = new Set(paths.map(mediaKind));
+  if (kinds.size > 1) throw new LinkedInError("Don't mix images, videos and documents in one post.");
+  const kind = [...kinds][0];
+  if (kind === "image" && paths.length > 20) throw new LinkedInError("At most 20 images per post.");
+  if (kind !== "image" && paths.length > 1) throw new LinkedInError(`Only one ${kind} per post.`);
+  return kind;
+}
+
 export async function publishPost(input: PublishInput): Promise<PublishResult> {
   if (input.text.length > MAX_POST_LENGTH) {
     throw new LinkedInError(`Post is ${input.text.length} characters; LinkedIn allows ${MAX_POST_LENGTH}.`);
   }
-  if (input.image_path && input.article_url) {
-    throw new LinkedInError("A post can have an image or an article link, not both.");
+  const paths = input.media_paths ?? [];
+  const kind = checkMedia(paths, input.article_url);
+  if (kind === "document" && !input.media_title) {
+    throw new LinkedInError("A document (carousel) post needs media_title, shown above the document.");
   }
   const token = await requireToken();
 
@@ -123,9 +206,18 @@ export async function publishPost(input: PublishInput): Promise<PublishResult> {
     isReshareDisabledByAuthor: false,
   };
 
-  if (input.image_path) {
-    const image = await uploadImage(token, input.image_path);
-    body.content = { media: { id: image, ...(input.image_alt ? { altText: input.image_alt } : {}) } };
+  const alt = (i: number) => (input.alt_texts?.[i] ? { altText: input.alt_texts[i] } : {});
+  const title = input.media_title ? { title: input.media_title } : {};
+  if (kind === "image" && paths.length === 1) {
+    body.content = { media: { id: await uploadImage(token, paths[0]), ...alt(0) } };
+  } else if (kind === "image") {
+    const images = [];
+    for (const [i, p] of paths.entries()) images.push({ id: await uploadImage(token, p), ...alt(i) });
+    body.content = { multiImage: { images } };
+  } else if (kind === "video") {
+    body.content = { media: { id: await uploadVideo(token, paths[0]), ...title } };
+  } else if (kind === "document") {
+    body.content = { media: { id: await uploadDocument(token, paths[0]), ...title } };
   } else if (input.article_url) {
     body.content = {
       article: { source: input.article_url, ...(input.article_title ? { title: input.article_title } : {}) },

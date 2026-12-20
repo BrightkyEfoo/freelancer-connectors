@@ -1,6 +1,6 @@
 {
   "name": "linkedin-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server to publish on your personal LinkedIn profile from Claude",
   "main": "dist/index.js",
   "scripts": {

@@ -8,7 +8,7 @@ Serveur MCP qui permet à Claude de publier sur **ton profil LinkedIn personnel*
 |---|---|
 | `linkedin_whoami` | Compte connecté et expiration du token |
 | `linkedin_save_draft` / `linkedin_list_drafts` / `linkedin_delete_draft` | Brouillons gardés en local, rien n'est envoyé |
-| `linkedin_publish_post` | Publie un texte, avec une image ou un lien en option, ou un brouillon via `draft_id` |
+| `linkedin_publish_post` | Publie un texte seul ou avec des médias : 1 à 20 images, 1 vidéo, 1 PDF en carrousel ou un lien. Publie aussi un brouillon via `draft_id` |
 | `linkedin_delete_post` | Supprime un post grâce à son URN |
 
 Claude doit toujours te montrer le texte final et attendre ton OK avant de publier. C'est écrit dans la description de l'outil, et Claude Desktop te demande aussi d'approuver chaque appel.
@@ -59,7 +59,12 @@ Dans Claude : « Qui est connecté sur LinkedIn ? », puis « Prépare un brouil
 ## Bon à savoir
 - Limite de 3 000 caractères par post.
 - Les caractères `( ) [ ] { } < > @ | * _ ~ \` sont échappés automatiquement. Sans ça, LinkedIn coupe le post sans prévenir. Les `#hashtags` restent cliquables.
-- Une image **ou** un lien par post (JPG, PNG ou GIF).
+- Médias, un seul type par post :
+  - **Images** : 1 à 20 (JPG, PNG, GIF). À partir de 2, LinkedIn les affiche en grille.
+  - **Vidéo** : 1 seule (MP4 ou MOV, 500 Mo max, entre 3 s et 30 min). Le connecteur attend la fin du traitement par LinkedIn avant de publier, jusqu'à 3 min.
+  - **Document** : 1 seul (PDF, PPTX ou DOCX, 100 Mo max), affiché en carrousel à faire défiler. `media_title` est obligatoire.
+  - **Lien** : `article_url`, à utiliser sans média.
+- Les fichiers sont donnés par leur chemin absolu sur ton Mac, par ex. `/Users/macbookpro/Desktop/visuel.png`.
 - Erreur 426 : la version d'API est retirée. Mets `LINKEDIN_VERSION=AAAAMM` (un mois récent) dans l'env du serveur.
 - Erreur 403 : vérifie que le produit « Share on LinkedIn » est bien ajouté, puis relance `npm run auth`.
 - Ce connecteur ne fait **pas** de prospection (recherche, invitations, messages) : l'API officielle ne le permet pas. Ce sera l'étape 3 du plan.
