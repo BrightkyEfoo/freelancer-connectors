@@ -1,13 +1,13 @@
 {
   "name": "whatsapp-mcp",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "version": "0.1.0",
+  "description": "MCP server to read, search and send on your personal WhatsApp from Claude",
+  "main": "dist/index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "tsc",
+    "bridge": "npm run build && node --no-warnings dist/bridge.js",
+    "start": "node --no-warnings dist/index.js"
   },
-  "keywords": [],
-  "author": "",
   "license": "ISC",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
@@ -20,5 +20,10 @@
     "@types/node": "^26.6.12",
     "@types/qrcode-terminal": "^0.12.2",
     "typescript": "^7.1.2"
+  },
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
   }
 }
