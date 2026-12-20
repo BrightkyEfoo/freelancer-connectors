@@ -35,6 +35,10 @@ export function openDb(path = DB_PATH): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS messages_chat_ts ON messages(chat_jid, ts);
     CREATE INDEX IF NOT EXISTS messages_ts ON messages(ts);
+    CREATE TABLE IF NOT EXISTS sends (ts INTEGER NOT NULL, to_jid TEXT NOT NULL);
   `);
+  // v0.2: keep the raw message of media so it can be downloaded later.
+  const cols = (db.prepare(`PRAGMA table_info(messages)`).all() as any[]).map((c) => c.name);
+  if (!cols.includes("raw")) db.exec(`ALTER TABLE messages ADD COLUMN raw TEXT`);
   return db;
 }

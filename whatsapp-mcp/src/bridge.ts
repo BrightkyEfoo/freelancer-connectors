@@ -9,11 +9,13 @@
  */
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
-import { readFile, writeFile, chmod } from "node:fs/promises";
-import { basename, extname } from "node:path";
+import { readFile, writeFile, chmod, mkdir } from "node:fs/promises";
+import { basename, extname, join } from "node:path";
 import makeWASocket, {
   Browsers,
+  BufferJSON,
   DisconnectReason,
+  downloadMediaMessage,
   getContentType,
   isJidGroup,
   jidNormalizedUser,
@@ -28,7 +30,7 @@ import makeWASocket, {
 import pino from "pino";
 import qrcode from "qrcode-terminal";
 import { openDb } from "./db.js";
-import { AUTH_DB_PATH, BRIDGE_FILE } from "./paths.js";
+import { AUTH_DB_PATH, BRIDGE_FILE, DIR } from "./paths.js";
 
 const PORT = Number(process.env.WHATSAPP_BRIDGE_PORT ?? 8766);
 const pairIdx = process.argv.indexOf("--pair");
@@ -53,9 +55,12 @@ const upsertContact = db.prepare(`
     name = COALESCE(excluded.name, contacts.name),
     notify = COALESCE(excluded.notify, contacts.notify)`);
 const insertMessage = db.prepare(`
-  INSERT INTO messages (chat_jid, id, sender_jid, sender_name, from_me, ts, type, text)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  ON CONFLICT(chat_jid, id) DO UPDATE SET text = COALESCE(excluded.text, messages.text)`);
+  INSERT INTO messages (chat_jid, id, sender_jid, sender_name, from_me, ts, type, text, raw)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(chat_jid, id) DO UPDATE SET
+    text = COALESCE(excluded.text, messages.text),
+    raw = COALESCE(excluded.raw, messages.raw)`);
+const MEDIA_TYPES = new Set(["image", "video", "audio", "document", "sticker"]);
 const bumpUnread = db.prepare(`UPDATE chats SET unread = unread + 1 WHERE jid = ?`);
 
 const num = (v: unknown): number => (v == null ? 0 : typeof v === "number" ? v : Number(v as any));
@@ -117,7 +122,8 @@ function saveMessage(m: WAMessage, live: boolean) {
   const ts = num(m.messageTimestamp);
   const fromMe = m.key.fromMe ? 1 : 0;
   const sender = fromMe ? "me" : (m.key.participant ?? chat);
-  insertMessage.run(chat, m.key.id, sender, fromMe ? null : (m.pushName ?? null), fromMe, ts, t.type, t.text);
+  const raw = MEDIA_TYPES.has(t.type) ? JSON.stringify(m, BufferJSON.replacer) : null;
+  insertMessage.run(chat, m.key.id, sender, fromMe ? null : (m.pushName ?? null), fromMe, ts, t.type, t.text, raw);
   upsertChat.run(chat, null, isJidGroup(chat) ? 1 : 0, ts, 0, null);
   // Remember the phone number behind a LID chat, and the sender's display name.
   const alt = (m.key as any).remoteJidAlt as string | undefined;
@@ -220,32 +226,107 @@ async function start() {
   s.ev.on("messages.upsert", ({ messages, type }) => tx(() => messages.forEach((m) => saveMessage(m, type === "notify"))));
 }
 
+// ---------- anti-ban safeguards ----------
+const MIN_GAP_MS = Number(process.env.WHATSAPP_MIN_GAP_MS ?? 6000);
+const DAILY_LIMIT = Number(process.env.WHATSAPP_DAILY_LIMIT ?? 40);
+let lastSend = 0;
+let queue: Promise<unknown> = Promise.resolve();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const countSendsToday = db.prepare(`SELECT count(*) AS n FROM sends WHERE ts >= ?`);
+const logSend = db.prepare(`INSERT INTO sends (ts, to_jid) VALUES (?, ?)`);
+const knownChat = db.prepare(`
+  SELECT count(*) AS n FROM messages WHERE chat_jid = ?
+     OR chat_jid IN (SELECT lid FROM contacts WHERE pn = ? AND lid IS NOT NULL)
+     OR chat_jid IN (SELECT pn FROM contacts WHERE lid = ? AND pn IS NOT NULL)`);
+
+function checkLimits(to: string, allowNew: boolean) {
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  const today = (countSendsToday.get(Math.floor(midnight.getTime() / 1000)) as any).n as number;
+  if (today >= DAILY_LIMIT)
+    throw new Error(`Daily safety limit reached (${DAILY_LIMIT} messages sent through Claude today). Set WHATSAPP_DAILY_LIMIT to change it.`);
+  if (!isJidGroup(to) && !allowNew && !(knownChat.get(to, to, to) as any).n)
+    throw new Error(
+      "Safety lock: you have never exchanged messages with this number. Writing first to unknown numbers is what gets accounts banned. " +
+        "If the user explicitly confirms this person expects the message, retry with allow_new_contact: true."
+    );
+}
+
 // ---------- local HTTP API (127.0.0.1 only, bearer token) ----------
 const MIME: Record<string, string> = {
-  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif",
   ".mp4": "video/mp4", ".mov": "video/quicktime",
-  ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".m4a": "audio/mp4",
-  ".pdf": "application/pdf",
+  ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".opus": "audio/ogg",
+  ".pdf": "application/pdf", ".doc": "application/msword", ".zip": "application/zip",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
+const EXT_OF: Record<string, string> = Object.fromEntries(Object.entries(MIME).map(([e, m]) => [m, e]));
 
-async function send(to: string, text?: string, mediaPath?: string) {
+interface SendReq { to: string; text?: string; media_path?: string; as_document?: boolean; voice_note?: boolean; allow_new_contact?: boolean }
+
+async function send(r: SendReq) {
   if (!sock || status.state !== "connected") throw new Error(`WhatsApp is not connected (state: ${status.state}).`);
+  const s = sock;
+  checkLimits(r.to, !!r.allow_new_contact);
   let content: any;
-  if (mediaPath) {
-    const buf = await readFile(mediaPath);
-    const ext = extname(mediaPath).toLowerCase();
-    const mimetype = MIME[ext] ?? "application/octet-stream";
-    if (mimetype.startsWith("image/")) content = { image: buf, caption: text };
-    else if (mimetype.startsWith("video/")) content = { video: buf, caption: text };
-    else if (mimetype.startsWith("audio/")) content = { audio: buf, mimetype };
-    else content = { document: buf, mimetype, fileName: basename(mediaPath), caption: text };
+  if (r.media_path) {
+    const buf = await readFile(r.media_path);
+    const mimetype = MIME[extname(r.media_path).toLowerCase()] ?? "application/octet-stream";
+    const fileName = basename(r.media_path);
+    if (r.as_document) content = { document: buf, mimetype, fileName, caption: r.text };
+    else if (mimetype === "image/gif") content = { video: buf, gifPlayback: true, caption: r.text };
+    else if (mimetype.startsWith("image/")) content = { image: buf, caption: r.text };
+    else if (mimetype.startsWith("video/")) content = { video: buf, caption: r.text };
+    else if (mimetype.startsWith("audio/")) content = { audio: buf, mimetype, ptt: !!r.voice_note };
+    else content = { document: buf, mimetype, fileName, caption: r.text };
   } else {
-    if (!text) throw new Error("Nothing to send.");
-    content = { text };
+    if (!r.text) throw new Error("Nothing to send.");
+    content = { text: r.text };
   }
-  const sent = await sock.sendMessage(to, content);
-  if (sent) tx(() => saveMessage(sent, false));
-  return { id: sent?.key.id, to: sent?.key.remoteJid ?? to };
+  // One message at a time, spaced out, with a human-like "typing..." first.
+  const job = queue.then(async () => {
+    const wait = lastSend + MIN_GAP_MS + Math.random() * 3000 - Date.now();
+    if (wait > 0) await sleep(wait);
+    try {
+      await s.presenceSubscribe(r.to);
+      await s.sendPresenceUpdate(r.media_path ? "paused" : "composing", r.to);
+      await sleep(Math.min(1200 + (r.text?.length ?? 0) * 40, 6000));
+      await s.sendPresenceUpdate("paused", r.to);
+    } catch {
+      /* presence is cosmetic */
+    }
+    const sent = await s.sendMessage(r.to, content);
+    lastSend = Date.now();
+    logSend.run(Math.floor(Date.now() / 1000), r.to);
+    if (sent) tx(() => saveMessage(sent, false));
+    return { id: sent?.key.id, to: sent?.key.remoteJid ?? r.to };
+  });
+  queue = job.catch(() => undefined);
+  return job;
+}
+
+const getRaw = db.prepare(`SELECT raw, type FROM messages WHERE id = ? AND (? IS NULL OR chat_jid = ?)`);
+
+async function fetchMedia(id: string, chat?: string) {
+  if (!sock || status.state !== "connected") throw new Error(`WhatsApp is not connected (state: ${status.state}).`);
+  const row = getRaw.get(id, chat ?? null, chat ?? null) as any;
+  if (!row) throw new Error(`No message with id ${id}.`);
+  if (!row.raw) throw new Error("This message has no downloadable media.");
+  const msg: WAMessage = JSON.parse(row.raw, BufferJSON.reviver);
+  const s = sock;
+  const buf = await downloadMediaMessage(msg, "buffer", {}, { reuploadRequest: s.updateMediaMessage, logger });
+  const content: any = normalizeMessageContent(msg.message);
+  const type = getContentType(content)!;
+  const inner = content[type] ?? content?.documentWithCaptionMessage?.message?.documentMessage;
+  const mimetype: string = (inner?.mimetype ?? "application/octet-stream").split(";")[0];
+  const name = inner?.fileName ? basename(inner.fileName) : `${id}${EXT_OF[mimetype] ?? ""}`;
+  const dir = join(DIR, "media");
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, `${id}-${name}`.replace(/[^\w.\-]/g, "_"));
+  await writeFile(path, buf);
+  return { path, mimetype, bytes: buf.length, type: row.type };
 }
 
 async function main() {
@@ -264,9 +345,16 @@ async function main() {
       if (req.method === "POST" && req.url === "/send") {
         let raw = "";
         for await (const chunk of req) raw += chunk;
-        const { to, text, media_path } = JSON.parse(raw || "{}");
-        if (!to) return reply(400, { error: "missing 'to'" });
-        return reply(200, await send(to, text, media_path));
+        const body = JSON.parse(raw || "{}") as SendReq;
+        if (!body.to) return reply(400, { error: "missing 'to'" });
+        return reply(200, await send(body));
+      }
+      if (req.method === "POST" && req.url === "/media") {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        const { id, chat } = JSON.parse(raw || "{}");
+        if (!id) return reply(400, { error: "missing 'id'" });
+        return reply(200, await fetchMedia(id, chat));
       }
       reply(404, { error: "not found" });
     } catch (e: any) {

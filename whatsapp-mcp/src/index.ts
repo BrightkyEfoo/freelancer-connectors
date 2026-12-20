@@ -7,7 +7,7 @@ import { openDb } from "./db.js";
 import { BRIDGE_FILE } from "./paths.js";
 
 const db = openDb();
-const server = new McpServer({ name: "whatsapp", version: "0.1.0" });
+const server = new McpServer({ name: "whatsapp", version: "0.2.0" });
 
 const ok = (s: string) => ({ content: [{ type: "text" as const, text: s }] });
 const err = (s: string) => ({ content: [{ type: "text" as const, text: s }], isError: true });
@@ -81,7 +81,8 @@ function fmtMessages(rows: any[], withChat = false): string {
     .map((m) => {
       const who = m.from_me ? "Moi" : m.sender_name || nameOf(m.sender_jid);
       const where = withChat ? ` [${nameOf(m.chat_jid)}]` : "";
-      return `${fmtTime(m.ts)}${where} ${who}: ${m.text ?? ""}`;
+      const media = m.raw_present ? ` (media id: ${m.id}, open with whatsapp_get_media)` : "";
+      return `${fmtTime(m.ts)}${where} ${who}: ${m.text ?? ""}${media}`;
     })
     .join("\n");
 }
@@ -191,7 +192,7 @@ server.registerTool(
       if (since) (extra += " AND ts >= ?"), params.push(Math.floor(Date.parse(since) / 1000));
       if (before) (extra += " AND ts < ?"), params.push(Math.floor(Date.parse(before) / 1000));
       const rows = db
-        .prepare(`SELECT * FROM (SELECT * FROM messages WHERE chat_jid = ?${extra} ORDER BY ts DESC LIMIT ?) ORDER BY ts`)
+        .prepare(`SELECT * FROM (SELECT *, raw IS NOT NULL AS raw_present FROM messages WHERE chat_jid = ?${extra} ORDER BY ts DESC LIMIT ?) ORDER BY ts`)
         .all(...params, limit) as any[];
       const header = `Chat: ${nameOf(c.jid)} (${c.jid})${c.unread ? `, ${c.unread} unread` : ""}\n`;
       return ok(header + (rows.length ? fmtMessages(rows) : "No stored messages for this chat yet."));
@@ -217,7 +218,7 @@ server.registerTool(
       let extra = "";
       if (chat) (extra += " AND chat_jid = ?"), params.push(resolveChat(chat).jid);
       if (since) (extra += " AND ts >= ?"), params.push(Math.floor(Date.parse(since) / 1000));
-      const rows = db.prepare(`SELECT * FROM messages WHERE lower(text) LIKE ?${extra} ORDER BY ts DESC LIMIT ?`).all(...params, limit) as any[];
+      const rows = db.prepare(`SELECT *, raw IS NOT NULL AS raw_present FROM messages WHERE lower(text) LIKE ?${extra} ORDER BY ts DESC LIMIT ?`).all(...params, limit) as any[];
       return ok(rows.length ? fmtMessages(rows, true) : `No message contains "${query}".`);
     })
 );
@@ -230,21 +231,52 @@ server.registerTool(
       "Send a message from the user's own WhatsApp. Messages go out under their name and can't be unsent: " +
       "always show the exact recipient and text and get an explicit OK first. Never send bulk or unsolicited messages " +
       "(it gets the number banned). `to` can be a name, a phone number with country code, or a jid. " +
-      "Optionally attach a local file (image, video, audio, PDF or other document); `text` becomes its caption.",
+      "Optionally attach a local file: images and videos display inline in the chat, other files arrive as attachments; " +
+      "`text` becomes the caption. Safety: messages are spaced out with a typing indicator, capped per day, and refused " +
+      "to numbers the user never talked to unless allow_new_contact is true (only set it if the user explicitly confirms).",
     inputSchema: {
       to: z.string(),
       text: z.string().optional(),
       media_path: z.string().optional().describe("Absolute path to a local file to send"),
+      as_document: z.boolean().default(false).describe("Send an image/video as a file attachment (original quality) instead of inline"),
+      voice_note: z.boolean().default(false).describe("Send an audio file as a voice note"),
+      allow_new_contact: z.boolean().default(false).describe("Allow writing to someone with no previous messages. Only with the user's explicit OK."),
     },
     annotations: { destructiveHint: false, openWorldHint: true },
   },
-  async ({ to, text, media_path }) =>
+  async ({ to, text, media_path, as_document, voice_note, allow_new_contact }) =>
     run(async () => {
       if (!text && !media_path) return err("Give text, media_path or both.");
       const c = resolveChat(to);
-      const r = await bridge("/send", { to: c.jid, text, media_path });
+      const r = await bridge("/send", { to: c.jid, text, media_path, as_document, voice_note, allow_new_contact });
       return ok(`Sent to ${nameOf(c.jid)} (${r.to}). Message id ${r.id}.`);
     })
+);
+
+server.registerTool(
+  "whatsapp_get_media",
+  {
+    title: "Open a received WhatsApp photo, video, voice note or document",
+    description:
+      "Download the media of a message (use the media id shown by whatsapp_get_messages / whatsapp_search_messages). " +
+      "Images are returned so you can see them; other files are saved locally and their path is returned.",
+    inputSchema: { message_id: z.string(), chat: z.string().optional().describe("Chat of the message, if known") },
+    annotations: { readOnlyHint: true },
+  },
+  async ({ message_id, chat }) => {
+    try {
+      const jid = chat ? resolveChat(chat).jid : undefined;
+      const r = await bridge("/media", { id: message_id, chat: jid });
+      const info = `Saved to ${r.path} (${r.mimetype}, ${Math.round(r.bytes / 1024)} KB).`;
+      if (r.mimetype.startsWith("image/") && r.bytes < 5 * 1024 * 1024) {
+        const data = (await readFile(r.path)).toString("base64");
+        return { content: [{ type: "image" as const, data, mimeType: r.mimetype }, { type: "text" as const, text: info }] };
+      }
+      return ok(info);
+    } catch (e: any) {
+      return err(e?.message ?? String(e));
+    }
+  }
 );
 
 await server.connect(new StdioServerTransport());

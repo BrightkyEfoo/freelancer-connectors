@@ -24,7 +24,8 @@ Claude ── serveur MCP (lit la base, envoie via le bridge)
 | `whatsapp_list_chats` | Discussions récentes, avec les non lus et le dernier message (filtres : nom, non lus, groupes) |
 | `whatsapp_get_messages` | Lire une discussion, désignée par un nom, un numéro (`+237…`) ou un jid |
 | `whatsapp_search_messages` | Recherche dans tous les messages, ou dans une seule discussion |
-| `whatsapp_send_message` | Envoyer un texte, ou un fichier (image, vidéo, audio, PDF…) avec une légende |
+| `whatsapp_get_media` | Ouvrir une photo, une vidéo, une note vocale ou un document reçu. Claude **voit** les images ; les autres fichiers sont enregistrés sur ton Mac |
+| `whatsapp_send_message` | Envoyer un texte ou un fichier. Images et vidéos s'affichent directement dans la discussion ; avec `as_document`, elles partent en pièce jointe (qualité d'origine). Un audio peut partir en note vocale. Les PDF, Word, Excel… partent en pièce jointe |
 
 Claude doit toujours te montrer le destinataire et le texte, puis attendre ton OK avant d'envoyer.
 
@@ -62,6 +63,14 @@ claude mcp add -s user whatsapp -- "$(which node)" --no-warnings /CHEMIN/ABSOLU/
 - « Retrouve le message où Paul parlait du devis. »
 - « Réponds à Paul : “Je te l'envoie demain matin” », puis Claude te montre le message et attend ton OK.
 - « Envoie le PDF /Users/macbookpro/Desktop/devis.pdf à +237 6XX XX XX XX avec “Voici le devis” ».
+
+## Garde-fous anti-blocage
+Aucun outil ne peut garantir à 100 % que WhatsApp ne bloquera pas un numéro. Le bridge applique quand même les règles qui évitent les cas classiques :
+- **Rythme humain** : un message à la fois, au moins 6 secondes d'écart avec un délai aléatoire, et l'indicateur « en train d'écrire… » avant chaque envoi.
+- **Plafond quotidien** : 40 messages par jour envoyés via Claude. Réglable avec `WHATSAPP_DAILY_LIMIT`.
+- **Verrou nouveaux contacts** : refus d'écrire à un numéro avec qui tu n'as jamais échangé, sauf si tu le confirmes explicitement (`allow_new_contact`). C'est la première cause de bannissement.
+- **Discrétion** : le bridge ne te met pas « en ligne » et ne coupe pas les notifications de ton téléphone.
+- À éviter quand même : les messages identiques à beaucoup de gens, et les liens raccourcis envoyés à des inconnus.
 
 ## Bon à savoir
 - Les messages reçus pendant que le bridge est arrêté sont rattrapés à la reconnexion, dans la limite de ce que WhatsApp renvoie.
