@@ -10,7 +10,7 @@
 
 ## 0. Résumé en 10 lignes
 
-1. **Phase A, code** : ajouter au repo un package `gateway/`, un serveur MCP HTTP (Streamable HTTP) qui expose les outils LinkedIn et WhatsApp et embarque son propre serveur OAuth 2.1 (DCR + PKCE S256), avec une page de connexion protégée par mot de passe et TOTP, pour un seul utilisateur.
+1. **Phase A, code (livrée)** : le package `gateway/` est un serveur MCP HTTP (Streamable HTTP) qui expose les outils LinkedIn et WhatsApp et embarque son propre serveur OAuth 2.1 (DCR + PKCE S256), avec une page de connexion protégée par mot de passe et TOTP, pour un seul utilisateur.
 2. Le bridge WhatsApp tourne dans son propre conteneur. Il n'est **jamais** exposé sur Internet, seulement sur le réseau Docker interne.
 3. **Phase B, VPS** : DNS `mcp.<domaine>` vers le VPS, `git clone` dans `/opt/freelancer-connectors`, `.env`, puis `docker compose up -d`, avec le reverse proxy existant en HTTPS.
 4. **Migration sans tout reconnecter** : on copie depuis le Mac le token LinkedIn et la session WhatsApp (`auth.db` + `messages.db`). On coupe le bridge du Mac **avant** de démarrer celui du VPS.
@@ -46,7 +46,7 @@ Claude (web/mobile/desktop/Code) ──► Reverse proxy existant (Caddy/Traefik
                               └──────────────────────────┘
 Volume : /opt/freelancer-connectors/data
    ├── oauth/       clients DCR, codes, tokens (SQLite)
-   ├── linkedin/    linkedin-token.json, linkedin-drafts.json
+   ├── linkedin-token.json, linkedin-drafts.json
    ├── whatsapp/    auth.db (session), messages.db, media/
    └── tmp/         fichiers téléchargés via media_urls (purgés)
 ```
@@ -55,188 +55,63 @@ Volume : /opt/freelancer-connectors/data
 
 ---
 
-## 2. Phase A : modifications du code (repo)
+## 2. Phase A : code (livré)
 
-> À faire dans le repo, puis taguer `v1.0.0`. Le VPS ne fait que déployer ce tag.
+> Livré sur la branche `feat/remote-gateway` (tag `v1.0.0` une fois fusionnée dans `main`). Le VPS ne fait que déployer.
 
-### 2.1 Nouvelle arborescence
+### 2.1 Arborescence
 
 ```
 freelancer-connectors/
-├── linkedin-mcp/            (inchangé, garde le mode local stdio)
-├── whatsapp-mcp/            (inchangé + Dockerfile du bridge)
-│   └── Dockerfile           NOUVEAU
-├── gateway/                 NOUVEAU : serveur MCP distant
-│   ├── package.json
-│   ├── tsconfig.json
-│   ├── Dockerfile
-│   └── src/
-│       ├── server.ts        Express : routes MCP, OAuth, login, admin
-│       ├── oauth/
-│       │   ├── provider.ts  implémente OAuthServerProvider (SDK MCP)
-│       │   ├── store.ts     SQLite : clients, codes, access/refresh tokens
-│       │   └── login.ts     page de connexion mdp + TOTP, consentement
-│       ├── tools/
-│       │   ├── linkedin.ts  enregistre les outils linkedin_* (réutilise linkedin-mcp/src/linkedin.ts)
-│       │   └── whatsapp.ts  enregistre les outils whatsapp_* (réutilise whatsapp-mcp/src/*)
-│       ├── media.ts         téléchargement sécurisé des media_urls
-│       └── admin.ts         /admin/linkedin/connect, /admin/linkedin/callback, /admin/whatsapp (QR)
-├── docker-compose.yml       NOUVEAU
-├── .env.example             NOUVEAU (racine)
-└── docs/DEPLOIEMENT-VPS.md  (ce fichier)
+├── package.json            workspaces npm : linkedin-mcp, whatsapp-mcp, gateway
+├── Dockerfile              une seule image pour les 2 services
+├── docker-compose.yml      gateway + whatsapp-bridge
+├── .env.example
+├── linkedin-mcp/           mode local (stdio) inchangé + src/tools.ts et src/oauth.ts réutilisés par le gateway
+├── whatsapp-mcp/           mode local inchangé + src/tools.ts réutilisé ; bridge.ts prêt pour Docker
+└── gateway/
+    └── src/
+        ├── main.ts           point d'entrée
+        ├── server.ts         routes HTTP : /mcp, OAuth, /login, /consent, /admin, /files, /healthz
+        ├── config.ts         lecture et validation de .env
+        ├── security.ts       scrypt, TOTP (RFC 6238), cookies signés, limiteur
+        ├── oauth/provider.ts serveur OAuth 2.1 mono-utilisateur
+        ├── oauth/store.ts    SQLite (clients, codes, tokens hashés)
+        ├── media.ts          téléchargement des media_urls, protégé contre le SSRF
+        ├── pages.ts          pages HTML (login, consentement, admin, QR WhatsApp)
+        ├── cli.ts            hash-password, totp-secret, secret
+        └── gateway.test.ts   tests (npm test -w gateway)
 ```
 
-Pour réutiliser le code, on fait des modules importables : on extrait les fonctions pures de `linkedin-mcp/src/linkedin.ts` et `whatsapp-mcp/src/{db,paths}.ts` (sans le `server.connect(stdio)`). Le plus simple est d'utiliser des workspaces npm à la racine (`"workspaces": ["linkedin-mcp","whatsapp-mcp","gateway"]`).
+### 2.2 Serveur MCP HTTP
+- `POST /mcp`, transport Streamable HTTP **sans état** : chaque requête crée un serveur MCP, enregistre les outils `linkedin_*` et `whatsapp_*`, répond, puis se ferme. Un redémarrage du gateway ne casse donc aucune session Claude. `GET` et `DELETE /mcp` répondent 405.
+- Exige `Authorization: Bearer <token>`. Sans token : 401 avec `WWW-Authenticate: Bearer resource_metadata="https://mcp.<domaine>/.well-known/oauth-protected-resource/mcp"`.
+- Sur le serveur, les chemins de fichiers locaux (`media_paths`, `media_path`) sont **refusés** : on passe des liens https (`media_urls` pour LinkedIn, `media_url` pour WhatsApp). Ainsi personne ne peut faire publier un fichier du serveur.
 
-### 2.2 Gateway : serveur MCP HTTP
+### 2.3 Serveur OAuth 2.1 intégré (un seul utilisateur)
+- Métadonnées : `/.well-known/oauth-protected-resource/mcp` (alias à la racine) avec `resource` = `PUBLIC_URL/mcp`, et `/.well-known/oauth-authorization-server`.
+- `/register` (DCR) n'accepte que les redirections `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`, et `http://localhost|127.0.0.1:<port>/…` (Claude Code / Desktop). Autres URL possibles via `ALLOWED_REDIRECT_URIS`. Limite : 20 enregistrements par heure et par IP, 200 clients maximum.
+- `/authorize` (PKCE S256 obligatoire) envoie le navigateur sur `/consent`. Si Brightman n'est pas connecté : `/login` (utilisateur + mot de passe + code TOTP), puis bouton **Autoriser**.
+- `/token` : codes à usage unique valables 5 min, access token 1 h, refresh token 30 jours avec **rotation** (l'ancien est invalidé, `invalid_grant` s'il est réutilisé). Tokens stockés uniquement sous forme de hash SHA-256 dans `data/oauth/oauth.db`.
+- `/revoke` disponible ; `/admin` > « Tout déconnecter » invalide tous les tokens.
+- Mot de passe hashé en **scrypt** (`node:crypto`, aucune dépendance native). Le hash ne contient pas de `$`, il passe donc tel quel dans `.env`. Login limité à 5 échecs par 15 min et par IP (30 au total), un code TOTP ne peut pas être rejoué.
 
-- SDK `@modelcontextprotocol/sdk` (>= 1.32) : `StreamableHTTPServerTransport` sur `POST/GET/DELETE /mcp`, en mode stateful (session id en en-tête `Mcp-Session-Id`).
-- Les outils exposés sont **les mêmes noms** qu'en local :
-  `linkedin_whoami`, `linkedin_publish_post`, `linkedin_delete_post`, `linkedin_save_draft`, `linkedin_list_drafts`, `linkedin_delete_draft`,
-  `whatsapp_status`, `whatsapp_list_chats`, `whatsapp_get_messages`, `whatsapp_search_messages`, `whatsapp_get_media`, `whatsapp_send_message`.
-- Middleware `requireBearerAuth` du SDK sur `/mcp`. Sans token valide, il répond **401** avec
-  `WWW-Authenticate: Bearer resource_metadata="https://mcp.<domaine>/.well-known/oauth-protected-resource"`.
-  Claude exige un vrai 401 ; un 200 avec cet en-tête est ignoré.
-- Le chemin de `FREELANCER_CONNECTORS_DIR` pointe vers `/data`. Le code actuel lit `~/.config/freelancer-connectors`, cette variable d'environnement existe déjà dans les deux packages.
+### 2.4 Pages d'administration (derrière le login)
+- `/admin` : état LinkedIn (nom, jours restants), état WhatsApp, apps connectées, « Tout déconnecter », déconnexion. Session : cookie signé `HttpOnly; Secure; SameSite=Lax`, 12 h, formulaires protégés par jeton CSRF.
+- `/admin/linkedin/connect` puis `/admin/linkedin/callback` : renouvelle le token LinkedIn (60 jours) en un clic. Le token est écrit dans `data/linkedin-token.json`.
+- `/admin/whatsapp` : QR à scanner (rafraîchi toutes les 5 s) ou code de liaison par numéro.
+- `/files/<id>?exp&sig` : liens signés valables 15 min pour télécharger un média WhatsApp reçu, limités à `data/whatsapp/media/`.
 
-### 2.3 Gateway : serveur OAuth 2.1 intégré (utilisateur unique)
+### 2.5 Bridge WhatsApp
+- `BRIDGE_HOST=0.0.0.0` dans Docker (127.0.0.1 par défaut en local), token partagé `BRIDGE_TOKEN`, aucun port publié.
+- Nouvelles routes internes `GET /qr` et `POST /pair`. Arrêt propre sur SIGTERM (session et bases fermées).
+- Garde-fous inchangés : 6 s entre deux envois, indicateur « en train d'écrire », 40 messages par jour, verrou sur les nouveaux contacts.
 
-Utiliser `mcpAuthRouter` du SDK avec un `OAuthServerProvider` maison :
+### 2.6 Image Docker
+Un seul `Dockerfile` à la racine (`node:22-bookworm-slim`, build multi-étapes, utilisateur `node` uid 1000, healthcheck sur `/healthz`). Le gateway est la commande par défaut ; le bridge lance `whatsapp-mcp/dist/bridge.js`. Le bridge ne reçoit que ses variables (pas les secrets admin ni LinkedIn).
 
-| Exigence Claude | Implémentation |
-|---|---|
-| Protected Resource Metadata (RFC 9728) | `GET /.well-known/oauth-protected-resource` → `{ "resource": "https://mcp.<domaine>/mcp", "authorization_servers": ["https://mcp.<domaine>"], "scopes_supported": ["mcp"] }`. **`resource` doit être exactement l'URL saisie dans Claude.** |
-| AS Metadata (RFC 8414) | `GET /.well-known/oauth-authorization-server` (fourni par `mcpAuthRouter`), avec `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none","client_secret_post"]` et `scopes_supported: ["mcp","offline_access"]` |
-| DCR (RFC 7591) | `POST /register` en JSON, clients stockés dans SQLite. Limite : 20 enregistrements par IP et par heure. Purger les clients jamais utilisés au bout de 30 jours. |
-| PKCE S256 | obligatoire, refuser `plain` |
-| Redirect URIs | accepter **exactement** `https://claude.ai/api/mcp/auth_callback`, plus le loopback Claude Code `http://localhost:<port>/callback` et `http://127.0.0.1:<port>/callback` **sans vérifier le port**. Refuser tout le reste. |
-| `/token` | accepte `application/x-www-form-urlencoded`. Access token opaque valable 1 h, refresh token 30 jours, **rotation** du refresh token à chaque usage, `invalid_grant` si invalide. Réponse en moins d'une seconde (Claude coupe à 10 s). |
-| Consentement | page `/authorize`. Si pas de session admin : redirection vers `/login`, puis écran « Autoriser *claude.ai* à accéder à tes connecteurs ? », avec le **hostname du redirect_uri bien visible** (exigence de la spec MCP). |
-| Login admin | mot de passe (hash **argon2id** dans `ADMIN_PASSWORD_HASH`) + **TOTP** (`ADMIN_TOTP_SECRET`, appli Authenticator). Cookie de session `HttpOnly; Secure; SameSite=Lax`, 12 h. Anti-bruteforce : 5 essais, puis blocage de 15 min par IP. |
-| Révocation | `/admin` : bouton « Révoquer tous les tokens », qui vide la table des tokens. |
-
-Les tokens sont stockés **hashés** (SHA-256) dans `data/oauth/oauth.db`, jamais en clair.
-
-### 2.4 Gateway : pages d'administration (derrière le login)
-
-- `GET /admin` : état de LinkedIn (connecté, expiration du token) et de WhatsApp (état du bridge), liste des clients OAuth, bouton de révocation.
-- `GET /admin/linkedin/connect` : lance l'OAuth LinkedIn avec les scopes `openid profile email w_member_social` et la redirection `https://mcp.<domaine>/admin/linkedin/callback`. On reprend la logique de `linkedin-mcp/src/auth.ts`, en remplaçant le serveur localhost par cette route. Le token est écrit dans `/data/linkedin/linkedin-token.json`.
-- `GET /admin/whatsapp` : affiche le QR courant (le bridge expose `GET /qr` en interne et renvoie la chaîne `qr`, rendue côté gateway en SVG avec la lib `qrcode`), ou demande un code d'appairage (`POST /pair {phone}`). Ne sert qu'en cas de reliaison.
-- **Rappel d'expiration LinkedIn** : `linkedin_whoami` signale déjà les jours restants. On ajoute un avertissement dans la réponse de chaque outil LinkedIn quand il reste moins de 7 jours.
-
-### 2.5 Bridge WhatsApp : ajustements
-
-Fichier `whatsapp-mcp/src/bridge.ts` :
-- `listen(PORT, "127.0.0.1")` devient `listen(PORT, process.env.BRIDGE_HOST ?? "127.0.0.1")`. Dans Docker, `BRIDGE_HOST=0.0.0.0`, mais le port n'est **pas** publié (réseau interne uniquement).
-- Le token de l'API interne passe par la variable d'environnement `BRIDGE_TOKEN`, partagée par les deux conteneurs, au lieu d'être généré dans `bridge.json`. On garde le fichier en repli pour le mode local.
-- Nouvelles routes internes : `GET /qr` (dernier QR ou `null`) et `POST /pair {phone}` (code d'appairage).
-- Les garde-fous restent inchangés : 6 s entre deux envois, indicateur « en train d'écrire », 40 envois par jour, verrou nouveaux contacts.
-- Arrêt propre sur SIGTERM : `sock.end()` puis fermeture de SQLite, pour que `docker stop` ne corrompe pas `auth.db`.
-
-Côté gateway, `whatsapp_get_media` renvoie déjà l'image en base64 pour que Claude la voie. Pour les autres types de fichiers, on renvoie un **lien signé temporaire** `https://mcp.<domaine>/files/<id>?sig=…` valable 15 min, au lieu d'un chemin disque inutile depuis le téléphone.
-
-### 2.6 Médias depuis n'importe quel appareil : `media_urls`
-
-Dans `linkedin_publish_post`, `linkedin_save_draft` et `whatsapp_send_message`, on ajoute un paramètre `media_urls: string[]` (alternative à `media_paths` / `media_path`).
-
-Fichier `gateway/src/media.ts`, téléchargement sécurisé :
-- seulement `https:` ;
-- résolution DNS, puis **refus des IP privées, loopback, link-local et metadata** (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, ::1, fc00::/7) : protection SSRF ;
-- taille max 500 Mo pour une vidéo, 100 Mo pour un document, 20 Mo pour une image ; timeout de 60 s ; vérification du Content-Type ;
-- écriture dans `/data/tmp/<uuid>.<ext>`, suppression après envoi, plus un cron interne qui purge les fichiers de plus d'une heure.
-
-### 2.7 Dockerfiles
-
-`gateway/Dockerfile` et `whatsapp-mcp/Dockerfile` (même modèle) :
-```dockerfile
-FROM node:22-bookworm-slim AS build
-WORKDIR /app
-COPY package*.json ./
-COPY linkedin-mcp/package*.json linkedin-mcp/
-COPY whatsapp-mcp/package*.json whatsapp-mcp/
-COPY gateway/package*.json gateway/
-RUN npm ci
-COPY . .
-RUN npm run build --workspaces
-
-FROM node:22-bookworm-slim
-ENV NODE_ENV=production NODE_OPTIONS=--no-warnings
-WORKDIR /app
-COPY --from=build /app /app
-USER node
-# gateway : CMD ["node","gateway/dist/server.js"]
-# bridge  : CMD ["node","whatsapp-mcp/dist/bridge.js"]
-```
-Il faut Node **22.13 ou plus récent** (`node:sqlite`). Le conteneur tourne en utilisateur `node` (uid 1000), donc les volumes doivent appartenir à 1000:1000.
-
-### 2.8 `docker-compose.yml` (racine du repo)
-
-```yaml
-services:
-  gateway:
-    build: { context: ., dockerfile: gateway/Dockerfile }
-    restart: unless-stopped
-    env_file: .env
-    environment:
-      FREELANCER_CONNECTORS_DIR: /data
-      BRIDGE_URL: http://whatsapp-bridge:8766
-    volumes: [ "./data:/data" ]
-    ports: [ "127.0.0.1:8080:8080" ]     # exposé seulement au reverse proxy local
-    depends_on: [ whatsapp-bridge ]
-    networks: [ internal, proxy ]
-    healthcheck:
-      test: ["CMD","node","-e","fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 30s
-
-  whatsapp-bridge:
-    build: { context: ., dockerfile: whatsapp-mcp/Dockerfile }
-    restart: unless-stopped
-    stop_grace_period: 20s
-    env_file: .env
-    environment:
-      FREELANCER_CONNECTORS_DIR: /data
-      BRIDGE_HOST: 0.0.0.0
-    volumes: [ "./data:/data" ]
-    networks: [ internal ]               # AUCUN port publié
-
-networks:
-  internal: { internal: false }          # le bridge a besoin de sortir vers WhatsApp
-  proxy: { external: true }              # à adapter au réseau du reverse proxy existant, ou à supprimer
-```
-> L'agent VPS adapte la partie `proxy` (réseau Traefik ou Caddy existant, ou simple `127.0.0.1:8080` pour un Nginx sur l'hôte).
-
-### 2.9 `.env.example` (racine)
-
-```dotenv
-# URL publique EXACTE (sans slash final)
-PUBLIC_URL=https://mcp.example.com
-PORT=8080
-
-# Login admin (unique utilisateur)
-ADMIN_USERNAME=brightman
-ADMIN_PASSWORD_HASH=            # argon2id, généré par: npx argon2-cli -e (ou script gateway: npm run hash-password)
-ADMIN_TOTP_SECRET=              # base32, généré par: npm run totp-secret (affiche aussi le QR à scanner)
-SESSION_SECRET=                 # 64 caractères aléatoires: openssl rand -hex 32
-
-# Secret partagé gateway <-> bridge
-BRIDGE_TOKEN=                   # openssl rand -hex 32
-
-# LinkedIn (app développeur existante)
-LINKEDIN_CLIENT_ID=
-LINKEDIN_CLIENT_SECRET=
-LINKEDIN_VERSION=202608
-
-# WhatsApp garde-fous
-WHATSAPP_DAILY_LIMIT=40
-WHATSAPP_MIN_GAP_MS=6000
-TZ=Africa/Douala
-```
-
-### 2.10 Tests à livrer avec la phase A
-
-- Unitaires : redirect URIs (claude.ai accepté, loopback avec n'importe quel port accepté, `https://evil.com` refusé), PKCE, rotation du refresh token, SSRF de `media.ts`.
-- Intégration : lancer le client MCP du SDK en HTTP avec un flux OAuth complet (DCR, authorize, token, appel `linkedin_whoami`) contre le gateway en local.
-- Le CI GitHub Actions lance build + tests sur chaque PR.
+### 2.7 Tests
+`npm test -w gateway` : 8 tests, dont un parcours complet (découverte, DCR, login + TOTP, consentement avec CSRF, échange PKCE, code à usage unique, `initialize` et `tools/list` MCP, rotation du refresh token, révocation), le SSRF, les liens signés et la limite de login. L'image et le compose ont été testés : les deux conteneurs démarrent et le gateway joint le bridge.
 
 ---
 
@@ -254,14 +129,14 @@ TZ=Africa/Douala
 ### Fichiers sur la machine
 
 ```
-/opt/freelancer-connectors/            ← git clone du repo (tag v1.0.0)
+/opt/freelancer-connectors/            ← git clone du repo (tag v1.0.0, ou branche feat/remote-gateway avant la fusion)
 ├── docker-compose.yml                 (du repo)
 ├── docker-compose.override.yml        (optionnel, spécifique au VPS : réseau proxy, labels Traefik…)
 ├── .env                               (secrets, chmod 600, JAMAIS commité)
 └── data/                              (chmod 700, uid 1000)
     ├── oauth/oauth.db
-    ├── linkedin/linkedin-token.json   (copié depuis le Mac)
-    ├── linkedin/linkedin-drafts.json  (copié depuis le Mac, si présent)
+    ├── linkedin-token.json            (copié depuis le Mac)
+    ├── linkedin-drafts.json           (copié depuis le Mac, si présent)
     ├── whatsapp/auth.db               (copié depuis le Mac)
     ├── whatsapp/messages.db           (copié depuis le Mac)
     ├── whatsapp/media/
@@ -278,18 +153,19 @@ TZ=Africa/Douala
 ```bash
 sudo mkdir -p /opt/freelancer-connectors && sudo chown $USER: /opt/freelancer-connectors
 git clone https://github.com/BrightkyEfoo/freelancer-connectors /opt/freelancer-connectors
-cd /opt/freelancer-connectors && git checkout v1.0.0
-mkdir -p data/{oauth,linkedin,whatsapp,tmp} && sudo chown -R 1000:1000 data && chmod 700 data
+cd /opt/freelancer-connectors && git checkout v1.0.0   # avant la fusion : git checkout feat/remote-gateway
+mkdir -p data/{oauth,whatsapp,tmp} && sudo chown -R 1000:1000 data && chmod 700 data
 ```
 
 ### 4.2 Créer `.env`
 ```bash
 cp .env.example .env && chmod 600 .env
 # Remplir PUBLIC_URL, LINKEDIN_CLIENT_ID/SECRET (dans ~/Desktop/warap/freelancer-connectors/linkedin-mcp/.env sur le Mac)
-openssl rand -hex 32   # → SESSION_SECRET
-openssl rand -hex 32   # → BRIDGE_TOKEN
-docker compose run --rm gateway npm run -w gateway hash-password   # → ADMIN_PASSWORD_HASH
-docker compose run --rm gateway npm run -w gateway totp-secret     # → ADMIN_TOTP_SECRET + QR à scanner avec l'appli Authenticator de Brightman
+openssl rand -hex 32   # → SESSION_SECRET   (à remplir AVANT les commandes docker compose ci-dessous)
+openssl rand -hex 32   # → BRIDGE_TOKEN     (idem : le compose refuse de démarrer sans lui)
+docker compose build
+docker compose run --rm --no-deps gateway node gateway/dist/cli.js hash-password   # → ADMIN_PASSWORD_HASH (saisie masquée)
+docker compose run --rm --no-deps gateway node gateway/dist/cli.js totp-secret     # → ADMIN_TOTP_SECRET + QR à scanner avec l'appli d'authentification de Brightman
 ```
 
 ### 4.3 Reverse proxy (adapter à l'existant)
@@ -322,7 +198,7 @@ server {
 ```
 **Traefik** : labels sur le service `gateway`, entrypoint `websecure`, certresolver existant, port de service 8080. Penser à désactiver le buffering.
 
-> Le gateway doit faire confiance à `X-Forwarded-*` (`app.set('trust proxy', 1)`) et construire toutes ses URL à partir de `PUBLIC_URL`, jamais à partir de l'en-tête Host.
+> Le gateway fait confiance à `X-Forwarded-For` venant d'adresses privées (`TRUST_PROXY`, par défaut `loopback, linklocal, uniquelocal`, ce qui couvre Nginx/Caddy sur l'hôte et Traefik en conteneur). Toutes ses URL viennent de `PUBLIC_URL`, jamais de l'en-tête Host.
 > Pas de WAF ni de géoblocage qui bloquerait les IP d'Anthropic `160.79.104.0/21` sur `/mcp`, `/.well-known/*`, `/register` et `/token`.
 
 ### 4.4 Migrer les données depuis le Mac (évite de tout reconnecter)
@@ -340,7 +216,6 @@ Sur le **VPS** :
 ```bash
 cd /opt/freelancer-connectors/data
 tar xzf /tmp/fc-data.tgz
-mv linkedin-token.json linkedin-drafts.json linkedin/ 2>/dev/null
 sudo chown -R 1000:1000 . && rm /tmp/fc-data.tgz
 ```
 > Le token LinkedIn n'est pas lié à une IP, il marche tel quel. La session WhatsApp (`auth.db`) aussi, mais WhatsApp verra l'appareil lié se reconnecter depuis une IP de datacenter. C'est généralement accepté, avec un risque de ban un peu plus élevé. Si WhatsApp déconnecte la session, on la relie avec le QR de `/admin/whatsapp`.
@@ -354,9 +229,9 @@ Garder `http://localhost:8765/callback` comme secours en local.
 ### 4.6 Démarrer
 ```bash
 cd /opt/freelancer-connectors
-docker compose build && docker compose up -d
+docker compose up -d
 docker compose ps
-docker compose logs -f whatsapp-bridge   # attendre "Connected as …"
+docker compose logs -f whatsapp-bridge   # attendre « Connected as … » (sinon lier via https://mcp.<domaine>/admin/whatsapp)
 curl -s https://mcp.<domaine>/healthz                                  # → 200 {"ok":true}
 curl -si https://mcp.<domaine>/mcp | head -5                           # → 401 + WWW-Authenticate: Bearer resource_metadata=…
 curl -s https://mcp.<domaine>/.well-known/oauth-protected-resource      # → resource == https://mcp.<domaine>/mcp
@@ -388,17 +263,18 @@ On garde le dossier `~/Desktop/warap/freelancer-connectors` comme mode de secour
 | Redémarrer | `docker compose restart gateway` (le bridge seulement si nécessaire : chaque reconnexion est visible côté WhatsApp) |
 | Token LinkedIn expiré (60 jours, prochain vers le **18/02/2027**) | ouvrir `https://mcp.<domaine>/admin` > « Reconnecter LinkedIn » |
 | WhatsApp déconnecté (`logged_out`) | `docker compose stop whatsapp-bridge && rm data/whatsapp/auth.db && docker compose up -d whatsapp-bridge`, puis scanner le QR sur `/admin/whatsapp` |
-| Révoquer l'accès de Claude | `/admin` > « Révoquer tous les tokens », puis se reconnecter depuis claude.ai |
-| Changer le mot de passe | regénérer `ADMIN_PASSWORD_HASH` dans `.env`, puis `docker compose up -d gateway` |
+| Révoquer l'accès de Claude | `/admin` > « Tout déconnecter », puis se reconnecter depuis claude.ai |
+| Changer le mot de passe | `docker compose run --rm --no-deps gateway node gateway/dist/cli.js hash-password`, remplacer `ADMIN_PASSWORD_HASH` dans `.env`, puis `docker compose up -d gateway` |
 
 ---
 
 ## 6. Sécurité et sauvegardes
 
-- **Secrets** : uniquement dans `.env` (chmod 600) et `data/` (chmod 700). Rien dans le repo ni dans les logs. Le gateway masque les tokens dans ses logs.
+- **Secrets** : uniquement dans `.env` (chmod 600) et `data/` (chmod 700). Rien dans le repo ni dans les logs : le gateway ne journalise jamais de token, et ne stocke que leurs hash.
 - **Surface exposée** : seulement `https://mcp.<domaine>`. `/admin`, `/login` et `/files` sont protégés (session admin ou lien signé). Le bridge n'a aucun port publié.
 - **Garde-fous WhatsApp actifs côté serveur** : rythme, plafond quotidien, verrou nouveaux contacts. Ils ne dépendent pas de Claude.
-- **Rate limiting** sur `/login` (5 essais par 15 min), `/register` (20 par heure et par IP) et `/token`.
+- **Rate limiting** sur `/login` (5 échecs par 15 min et par IP, 30 au total), `/register` (20 par heure et par IP) et `/token`.
+- **Fichiers** : le serveur refuse les chemins locaux ; les liens `media_urls` ne peuvent viser que des adresses publiques en https (protection SSRF), 300 Mo maximum, purgés après usage.
 - **En-têtes** : HSTS (au niveau du reverse proxy), `X-Content-Type-Options`, CSP stricte sur les pages admin.
 - **Sauvegarde** quotidienne, chiffrée et hors du VPS si possible :
   ```cron
@@ -442,9 +318,9 @@ Les messages WhatsApp reçus pendant que le VPS tournait restent dans `data/what
 
 | # | Qui | Quoi | Dépend de |
 |---|---|---|---|
-| A1 | Dev (Claude, dans ce repo) | `gateway/` : MCP HTTP + OAuth + login + admin | |
-| A2 | Dev | Ajustements du bridge (2.5), `media_urls` (2.6) | |
-| A3 | Dev | Dockerfiles, compose, `.env.example`, tests, tag `v1.0.0` | A1, A2 |
+| A1 ✓ | Dev (Claude, dans ce repo) | `gateway/` : MCP HTTP + OAuth + login + admin | |
+| A2 ✓ | Dev | Ajustements du bridge, `media_urls` | |
+| A3 ✓ | Dev | Dockerfile, compose, `.env.example`, tests (tag `v1.0.0` à la fusion) | A1, A2 |
 | B1 | Agent VPS | DNS, pare-feu, dossier, reverse proxy (3, 4.1–4.3) | peut démarrer tout de suite |
 | B2 | Brightman + agent VPS | Migration des données Mac → VPS (4.4), callback LinkedIn (4.5) | A3, B1 |
 | B3 | Agent VPS | `docker compose up`, contrôles curl (4.6) | B2 |

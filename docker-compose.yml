@@ -1,0 +1,38 @@
+# Brightky Connectors on a VPS. See docs/DEPLOIEMENT-VPS.md.
+# The gateway listens on 127.0.0.1 only: put your HTTPS reverse proxy (Caddy, Nginx, Traefik) in front.
+# The bridge has no published port: only the gateway reaches it, on the compose network.
+services:
+  gateway:
+    build: .
+    image: brightky-connectors:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      FREELANCER_CONNECTORS_DIR: /data
+      BRIDGE_URL: http://whatsapp-bridge:8766
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    volumes:
+      - ./data:/data
+    depends_on:
+      - whatsapp-bridge
+
+  whatsapp-bridge:
+    build: .
+    image: brightky-connectors:latest
+    restart: unless-stopped
+    command: ["node", "--no-warnings", "whatsapp-mcp/dist/bridge.js"]
+    # Only what the bridge needs (no admin or LinkedIn secrets here).
+    environment:
+      FREELANCER_CONNECTORS_DIR: /data
+      BRIDGE_HOST: 0.0.0.0
+      WHATSAPP_BRIDGE_PORT: "8766"
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env}
+      WHATSAPP_DAILY_LIMIT: ${WHATSAPP_DAILY_LIMIT:-40}
+      WHATSAPP_MIN_GAP_MS: ${WHATSAPP_MIN_GAP_MS:-6000}
+      TZ: ${TZ:-Africa/Douala}
+    volumes:
+      - ./data:/data
+    healthcheck:
+      disable: true
+    stop_grace_period: 20s

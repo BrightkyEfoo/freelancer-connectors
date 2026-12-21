@@ -1,0 +1,11 @@
+{
+  "name": "freelancer-connectors",
+  "private": true,
+  "type": "module",
+  "workspaces": ["linkedin-mcp", "whatsapp-mcp", "gateway"],
+  "scripts": {
+    "build": "npm run build -w linkedin-mcp -w whatsapp-mcp -w gateway",
+    "test": "npm test -w gateway"
+  },
+  "engines": { "node": ">=22.13" }
+}

@@ -1,0 +1,34 @@
+{
+  "name": "gateway",
+  "version": "1.0.0",
+  "description": "Remote MCP gateway: LinkedIn + WhatsApp connectors over Streamable HTTP, protected by single-user OAuth 2.1",
+  "type": "module",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node --no-warnings dist/main.js",
+    "test": "tsc && node --no-warnings --test dist/*.test.js",
+    "hash-password": "node --no-warnings dist/cli.js hash-password",
+    "totp-secret": "node --no-warnings dist/cli.js totp-secret",
+    "secret": "node --no-warnings dist/cli.js secret"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "express": "^5.1.0",
+    "linkedin-mcp": "*",
+    "qrcode": "^1.5.4",
+    "whatsapp-mcp": "*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/node": "^26.6.12",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^7.1.2"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

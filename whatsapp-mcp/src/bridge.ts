@@ -148,11 +148,14 @@ function tx(fn: () => void) {
 
 // ---------- socket ----------
 let sock: WASocket | null = null;
+let closeAuth: (() => void) | undefined;
 let status: { state: string; me?: string; qr?: string; since: string } = { state: "starting", since: new Date().toISOString() };
 const setStatus = (state: string, extra: object = {}) => (status = { state, since: new Date().toISOString(), ...extra });
 
 async function start() {
-  const { state, saveCreds } = await useSqliteAuthState({ dbPath: AUTH_DB_PATH, driver: "node:sqlite" });
+  closeAuth?.();
+  const { state, saveCreds, close } = await useSqliteAuthState({ dbPath: AUTH_DB_PATH, driver: "node:sqlite" });
+  closeAuth = close;
   sock = makeWASocket({
     auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
     logger,
@@ -330,7 +333,9 @@ async function fetchMedia(id: string, chat?: string) {
 }
 
 async function main() {
-  const token = randomBytes(24).toString("hex");
+  // In Docker the gateway and the bridge share BRIDGE_TOKEN; locally a random token goes to bridge.json.
+  const token = process.env.BRIDGE_TOKEN || randomBytes(24).toString("hex");
+  const host = process.env.BRIDGE_HOST ?? "127.0.0.1";
   await writeFile(BRIDGE_FILE, JSON.stringify({ port: PORT, token, pid: process.pid }), { mode: 0o600 });
   await chmod(BRIDGE_FILE, 0o600);
 
@@ -342,6 +347,15 @@ async function main() {
     if (req.headers.authorization !== `Bearer ${token}`) return reply(401, { error: "unauthorized" });
     try {
       if (req.method === "GET" && req.url === "/status") return reply(200, { ...status, qr: undefined });
+      if (req.method === "GET" && req.url === "/qr") return reply(200, { state: status.state, qr: status.qr ?? null });
+      if (req.method === "POST" && req.url === "/pair") {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        const phone = String(JSON.parse(raw || "{}").phone ?? "").replace(/\D/g, "");
+        if (!sock || !phone) return reply(400, { error: "missing phone, or bridge not started" });
+        if (status.state === "connected") return reply(409, { error: "already linked" });
+        return reply(200, { code: await sock.requestPairingCode(phone) });
+      }
       if (req.method === "POST" && req.url === "/send") {
         let raw = "";
         for await (const chunk of req) raw += chunk;
@@ -360,7 +374,24 @@ async function main() {
     } catch (e: any) {
       reply(500, { error: e?.message ?? String(e) });
     }
-  }).listen(PORT, "127.0.0.1", () => log(`Bridge API on 127.0.0.1:${PORT}`));
+  }).listen(PORT, host, () => log(`Bridge API on ${host}:${PORT}`));
+
+  // Clean shutdown so `docker stop` / pm2 never leave auth.db half-written.
+  const stop = (sig: string) => {
+    log(`${sig} received, closing WhatsApp session...`);
+    try {
+      sock?.end(undefined);
+    } catch {}
+    setTimeout(() => {
+      try {
+        closeAuth?.();
+        db.close();
+      } catch {}
+      process.exit(0);
+    }, 1500);
+  };
+  process.once("SIGTERM", () => stop("SIGTERM"));
+  process.once("SIGINT", () => stop("SIGINT"));
 
   await start();
 }

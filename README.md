@@ -6,11 +6,21 @@ Des connecteurs (serveurs MCP) qui permettent à un freelance de piloter ses com
 
 | Connecteur | Statut |
 |---|---|
-| [`linkedin-mcp`](linkedin-mcp/) : publier sur son profil LinkedIn perso (API officielle) | v0.2 (images, vidéo, carrousel PDF) |
-| [`whatsapp-mcp`](whatsapp-mcp/) : lire, chercher et envoyer sur son WhatsApp perso | v0.1, prêt à tester |
+| [`linkedin-mcp`](linkedin-mcp/) : publier sur son profil LinkedIn perso (API officielle) | v0.3 (images, vidéo, carrousel PDF, liens média) |
+| [`whatsapp-mcp`](whatsapp-mcp/) : lire, chercher et envoyer sur son WhatsApp perso | v0.3 (médias, garde-fous anti-ban) |
+| [`gateway`](gateway/) : les deux connecteurs en un seul serveur MCP distant, protégé par OAuth | v1.0 |
 | `linkedin-prospection` : recherche, invitations et messages (service tiers) | à faire |
 
-## Démarrage rapide
-Chaque connecteur a son propre README avec l'installation pas à pas : [LinkedIn](linkedin-mcp/README.md) et [WhatsApp](whatsapp-mcp/README.md).
+## Deux façons de l'utiliser
 
-Projet construit en public. Les connecteurs tournent en local sur ta machine : aucun token ni message ne passe par un serveur tiers.
+**En local (Claude Code / Desktop sur ta machine)** : `npm install` à la racine du repo (workspaces npm), puis suis le README de chaque connecteur : [LinkedIn](linkedin-mcp/README.md) et [WhatsApp](whatsapp-mcp/README.md).
+
+**Sur ton serveur (partout : web, mobile, Desktop, Claude Code)** : le `gateway` expose les deux connecteurs à l'adresse `https://mcp.<ton-domaine>/mcp`, que tu ajoutes comme connecteur personnalisé dans Claude. Connexion par mot de passe + code TOTP, un seul utilisateur.
+
+```bash
+cp .env.example .env && chmod 600 .env   # puis remplis-le (voir les commentaires)
+docker compose up -d --build
+```
+Guide complet (reverse proxy, migration depuis le Mac, recette) : [docs/DEPLOIEMENT-VPS.md](docs/DEPLOIEMENT-VPS.md).
+
+Projet construit en public. Tes tokens et tes messages restent sur ta machine ou ton serveur : rien ne passe par un service tiers.

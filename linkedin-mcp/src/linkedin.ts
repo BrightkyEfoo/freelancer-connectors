@@ -6,6 +6,8 @@ const API = "https://api.linkedin.com";
 // Versioned API month (YYYYMM). LinkedIn retires versions after about a year.
 export const LINKEDIN_VERSION = process.env.LINKEDIN_VERSION ?? "202608";
 export const MAX_POST_LENGTH = 3000;
+export const RECONNECT_HINT =
+  process.env.LINKEDIN_RECONNECT_HINT ?? "Run `npm run auth` in the linkedin-mcp folder";
 
 export class LinkedInError extends Error {
   constructor(message: string, public status?: number) {
@@ -17,12 +19,12 @@ export async function requireToken(): Promise<StoredToken> {
   const token = await loadToken();
   if (!token) {
     throw new LinkedInError(
-      "Not connected to LinkedIn. Run `npm run auth` in the linkedin-mcp folder first."
+      `Not connected to LinkedIn. ${RECONNECT_HINT}.`
     );
   }
   if (Date.now() >= token.expires_at) {
     throw new LinkedInError(
-      "The LinkedIn token has expired (tokens last 60 days). Run `npm run auth` again."
+      `The LinkedIn token has expired (tokens last 60 days). ${RECONNECT_HINT}.`
     );
   }
   return token;
@@ -40,10 +42,9 @@ function headers(token: string, extra: Record<string, string> = {}): Record<stri
 async function fail(res: Response, what: string): Promise<never> {
   const body = await res.text().catch(() => "");
   let hint = "";
-  if (res.status === 401) hint = " The token is invalid or revoked: run `npm run auth` again.";
+  if (res.status === 401) hint = ` The token is invalid or revoked. ${RECONNECT_HINT}.`;
   if (res.status === 403)
-    hint =
-      " Check that the app has the 'Share on LinkedIn' product and that you signed in again after adding it.";
+    hint = ` Check that the app has the 'Share on LinkedIn' product and that you signed in again after adding it (${RECONNECT_HINT}).`;
   if (res.status === 426)
     hint = ` LinkedIn-Version ${LINKEDIN_VERSION} is retired: set LINKEDIN_VERSION to a recent YYYYMM.`;
   throw new LinkedInError(`${what} failed (HTTP ${res.status}): ${body.slice(0, 500)}${hint}`, res.status);
