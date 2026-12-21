@@ -9,8 +9,7 @@ import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { fetchUserInfo } from "./linkedin.js";
-import { saveToken } from "./store.js";
+import { exchangeLinkedInCode, linkedInAuthUrl } from "./oauth.js";
 
 function loadDotEnv() {
   const file = new URL("../.env", import.meta.url);
@@ -26,7 +25,6 @@ const CLIENT_ID = process.env.LINKEDIN_CLIENT_ID;
 const CLIENT_SECRET = process.env.LINKEDIN_CLIENT_SECRET;
 const PORT = Number(process.env.LINKEDIN_REDIRECT_PORT ?? 8765);
 const REDIRECT_URI = `http://localhost:${PORT}/callback`;
-const SCOPES = ["openid", "profile", "email", "w_member_social"];
 
 if (!CLIENT_ID || !CLIENT_SECRET) {
   console.error("Missing LINKEDIN_CLIENT_ID or LINKEDIN_CLIENT_SECRET. Copy .env.example to .env and fill it in.");
@@ -34,15 +32,7 @@ if (!CLIENT_ID || !CLIENT_SECRET) {
 }
 
 const state = randomBytes(16).toString("hex");
-const authUrl =
-  "https://www.linkedin.com/oauth/v2/authorization?" +
-  new URLSearchParams({
-    response_type: "code",
-    client_id: CLIENT_ID,
-    redirect_uri: REDIRECT_URI,
-    state,
-    scope: SCOPES.join(" "),
-  });
+const authUrl = linkedInAuthUrl(CLIENT_ID, REDIRECT_URI, state);
 
 function openBrowser(url: string) {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "start" : "xdg-open";
@@ -69,29 +59,14 @@ const server = createServer(async (req, res) => {
     const code = url.searchParams.get("code");
     if (!code) throw new Error("No code in the callback.");
 
-    const tokenRes = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        redirect_uri: REDIRECT_URI,
-        client_id: CLIENT_ID!,
-        client_secret: CLIENT_SECRET!,
-      }),
+    const { token: t, file } = await exchangeLinkedInCode({
+      code,
+      redirectUri: REDIRECT_URI,
+      clientId: CLIENT_ID!,
+      clientSecret: CLIENT_SECRET!,
     });
-    if (!tokenRes.ok) throw new Error(`Token exchange failed: ${await tokenRes.text()}`);
-    const tok = (await tokenRes.json()) as { access_token: string; expires_in: number; scope?: string };
-
-    const me = await fetchUserInfo(tok.access_token);
-    const file = await saveToken({
-      access_token: tok.access_token,
-      expires_at: Date.now() + tok.expires_in * 1000,
-      scope: tok.scope ?? SCOPES.join(" "),
-      person_urn: `urn:li:person:${me.sub}`,
-      name: me.name,
-      email: me.email,
-    });
+    const me = { name: t.name, sub: t.person_urn };
+    const tok = { expires_in: Math.round((t.expires_at - Date.now()) / 1000), scope: t.scope };
     const days = Math.round(tok.expires_in / 86400);
     console.log(`Connected as ${me.name ?? me.sub}. Token saved to ${file} (valid ${days} days).`);
     if (!(tok.scope ?? "").includes("w_member_social")) {

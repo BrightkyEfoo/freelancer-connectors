@@ -21,6 +21,7 @@ export interface Draft {
   text: string;
   visibility: "PUBLIC" | "CONNECTIONS";
   media_paths?: string[];
+  media_urls?: string[];
   media_title?: string;
   alt_texts?: string[];
   /** @deprecated v0.1 drafts; read as media_paths */

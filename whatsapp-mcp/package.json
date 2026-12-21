@@ -1,6 +1,6 @@
 {
   "name": "whatsapp-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "MCP server to read, search and send on your personal WhatsApp from Claude",
   "main": "dist/index.js",
   "scripts": {
@@ -25,5 +25,12 @@
   "private": true,
   "engines": {
     "node": ">=22.13"
+  },
+  "exports": {
+    "./db": "./dist/db.js",
+    "./paths": "./dist/paths.js",
+    "./tools": "./dist/tools.js",
+    "./newsletters": "./dist/newsletters.js",
+    "./restart-notice": "./dist/restart-notice.js"
   }
 }

@@ -30,6 +30,8 @@ import makeWASocket, {
 import pino from "pino";
 import qrcode from "qrcode-terminal";
 import { openDb } from "./db.js";
+import { channelNameOf, createChannelNamer } from "./newsletters.js";
+import { createRestartNotice } from "./restart-notice.js";
 import { AUTH_DB_PATH, BRIDGE_FILE, DIR } from "./paths.js";
 
 const PORT = Number(process.env.WHATSAPP_BRIDGE_PORT ?? 8766);
@@ -65,11 +67,24 @@ const bumpUnread = db.prepare(`UPDATE chats SET unread = unread + 1 WHERE jid = 
 
 const num = (v: unknown): number => (v == null ? 0 : typeof v === "number" ? v : Number(v as any));
 
+// "Bridge restarted" message to the user's own chat: once per process, at most every 10 min.
+const restartNotice = createRestartNotice({ db, revision: process.env.DEPLOY_REVISION?.trim() || undefined });
+const STARTED_AT = new Date(restartNotice.startedAt).toISOString();
+
+// Channel (@newsletter) names: looked up slowly, see newsletters.ts.
+const channelNames = createChannelNamer({
+  db,
+  isConnected: () => !!sock && status.state === "connected",
+  fetchName: async (jid) => channelNameOf(await sock!.newsletterMetadata("jid", jid)),
+  log,
+});
+
 function saveChat(c: Partial<Chat>) {
   if (!c.id || c.id === "status@broadcast") return;
   const ts = num(c.conversationTimestamp ?? c.lastMessageRecvTimestamp) || null;
   const unread = c.unreadCount == null ? null : Math.max(0, num(c.unreadCount));
   upsertChat.run(c.id, c.name ?? null, isJidGroup(c.id) ? 1 : 0, ts, unread ?? 0, unread);
+  channelNames.enqueue(c.id);
 }
 
 function saveContact(c: Partial<Contact>) {
@@ -125,6 +140,7 @@ function saveMessage(m: WAMessage, live: boolean) {
   const raw = MEDIA_TYPES.has(t.type) ? JSON.stringify(m, BufferJSON.replacer) : null;
   insertMessage.run(chat, m.key.id, sender, fromMe ? null : (m.pushName ?? null), fromMe, ts, t.type, t.text, raw);
   upsertChat.run(chat, null, isJidGroup(chat) ? 1 : 0, ts, 0, null);
+  channelNames.enqueue(chat);
   // Remember the phone number behind a LID chat, and the sender's display name.
   const alt = (m.key as any).remoteJidAlt as string | undefined;
   if (alt && chat.endsWith("@lid")) upsertContact.run(chat, chat, jidNormalizedUser(alt), null, null);
@@ -148,11 +164,17 @@ function tx(fn: () => void) {
 
 // ---------- socket ----------
 let sock: WASocket | null = null;
-let status: { state: string; me?: string; qr?: string; since: string } = { state: "starting", since: new Date().toISOString() };
-const setStatus = (state: string, extra: object = {}) => (status = { state, since: new Date().toISOString(), ...extra });
+let closeAuth: (() => void) | undefined;
+let status: { state: string; me?: string; qr?: string; since: string; started_at: string; revision?: string } = {
+  state: "starting", since: new Date().toISOString(), started_at: STARTED_AT, revision: process.env.DEPLOY_REVISION?.trim() || undefined,
+};
+const setStatus = (state: string, extra: object = {}) =>
+  (status = { state, since: new Date().toISOString(), started_at: STARTED_AT, revision: status.revision, ...extra });
 
 async function start() {
-  const { state, saveCreds } = await useSqliteAuthState({ dbPath: AUTH_DB_PATH, driver: "node:sqlite" });
+  closeAuth?.();
+  const { state, saveCreds, close } = await useSqliteAuthState({ dbPath: AUTH_DB_PATH, driver: "node:sqlite" });
+  closeAuth = close;
   sock = makeWASocket({
     auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
     logger,
@@ -190,6 +212,16 @@ async function start() {
       } catch (e: any) {
         log("Could not fetch groups:", e?.message ?? e);
       }
+      // Tell the user, in their own chat, that the bridge restarted. Not a message to a
+      // contact: outside the send queue and the daily count (`sends`).
+      const notice = restartNotice.take();
+      if (notice && s.user?.id) {
+        setTimeout(() => {
+          s.sendMessage(jidNormalizedUser(s.user!.id), { text: notice }).catch((e: any) => log("Restart notice not sent:", e?.message ?? e));
+        }, 5000);
+      }
+      // Catch-up: stored channels still showing their id instead of a name.
+      void channelNames.catchUp();
     }
     if (u.connection === "close") {
       const code = (u.lastDisconnect?.error as any)?.output?.statusCode;
@@ -330,7 +362,9 @@ async function fetchMedia(id: string, chat?: string) {
 }
 
 async function main() {
-  const token = randomBytes(24).toString("hex");
+  // In Docker the gateway and the bridge share BRIDGE_TOKEN; locally a random token goes to bridge.json.
+  const token = process.env.BRIDGE_TOKEN || randomBytes(24).toString("hex");
+  const host = process.env.BRIDGE_HOST ?? "127.0.0.1";
   await writeFile(BRIDGE_FILE, JSON.stringify({ port: PORT, token, pid: process.pid }), { mode: 0o600 });
   await chmod(BRIDGE_FILE, 0o600);
 
@@ -342,6 +376,15 @@ async function main() {
     if (req.headers.authorization !== `Bearer ${token}`) return reply(401, { error: "unauthorized" });
     try {
       if (req.method === "GET" && req.url === "/status") return reply(200, { ...status, qr: undefined });
+      if (req.method === "GET" && req.url === "/qr") return reply(200, { state: status.state, qr: status.qr ?? null });
+      if (req.method === "POST" && req.url === "/pair") {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        const phone = String(JSON.parse(raw || "{}").phone ?? "").replace(/\D/g, "");
+        if (!sock || !phone) return reply(400, { error: "missing phone, or bridge not started" });
+        if (status.state === "connected") return reply(409, { error: "already linked" });
+        return reply(200, { code: await sock.requestPairingCode(phone) });
+      }
       if (req.method === "POST" && req.url === "/send") {
         let raw = "";
         for await (const chunk of req) raw += chunk;
@@ -360,7 +403,24 @@ async function main() {
     } catch (e: any) {
       reply(500, { error: e?.message ?? String(e) });
     }
-  }).listen(PORT, "127.0.0.1", () => log(`Bridge API on 127.0.0.1:${PORT}`));
+  }).listen(PORT, host, () => log(`Bridge API on ${host}:${PORT}`));
+
+  // Clean shutdown so `docker stop` / pm2 never leave auth.db half-written.
+  const stop = (sig: string) => {
+    log(`${sig} received, closing WhatsApp session...`);
+    try {
+      sock?.end(undefined);
+    } catch {}
+    setTimeout(() => {
+      try {
+        closeAuth?.();
+        db.close();
+      } catch {}
+      process.exit(0);
+    }, 1500);
+  };
+  process.once("SIGTERM", () => stop("SIGTERM"));
+  process.once("SIGINT", () => stop("SIGINT"));
 
   await start();
 }
