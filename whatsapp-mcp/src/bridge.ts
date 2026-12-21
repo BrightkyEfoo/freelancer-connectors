@@ -30,6 +30,7 @@ import makeWASocket, {
 import pino from "pino";
 import qrcode from "qrcode-terminal";
 import { openDb } from "./db.js";
+import { channelNameOf, createChannelNamer } from "./newsletters.js";
 import { AUTH_DB_PATH, BRIDGE_FILE, DIR } from "./paths.js";
 
 const PORT = Number(process.env.WHATSAPP_BRIDGE_PORT ?? 8766);
@@ -65,11 +66,20 @@ const bumpUnread = db.prepare(`UPDATE chats SET unread = unread + 1 WHERE jid = 
 
 const num = (v: unknown): number => (v == null ? 0 : typeof v === "number" ? v : Number(v as any));
 
+// Channel (@newsletter) names: looked up slowly, see newsletters.ts.
+const channelNames = createChannelNamer({
+  db,
+  isConnected: () => !!sock && status.state === "connected",
+  fetchName: async (jid) => channelNameOf(await sock!.newsletterMetadata("jid", jid)),
+  log,
+});
+
 function saveChat(c: Partial<Chat>) {
   if (!c.id || c.id === "status@broadcast") return;
   const ts = num(c.conversationTimestamp ?? c.lastMessageRecvTimestamp) || null;
   const unread = c.unreadCount == null ? null : Math.max(0, num(c.unreadCount));
   upsertChat.run(c.id, c.name ?? null, isJidGroup(c.id) ? 1 : 0, ts, unread ?? 0, unread);
+  channelNames.enqueue(c.id);
 }
 
 function saveContact(c: Partial<Contact>) {
@@ -125,6 +135,7 @@ function saveMessage(m: WAMessage, live: boolean) {
   const raw = MEDIA_TYPES.has(t.type) ? JSON.stringify(m, BufferJSON.replacer) : null;
   insertMessage.run(chat, m.key.id, sender, fromMe ? null : (m.pushName ?? null), fromMe, ts, t.type, t.text, raw);
   upsertChat.run(chat, null, isJidGroup(chat) ? 1 : 0, ts, 0, null);
+  channelNames.enqueue(chat);
   // Remember the phone number behind a LID chat, and the sender's display name.
   const alt = (m.key as any).remoteJidAlt as string | undefined;
   if (alt && chat.endsWith("@lid")) upsertContact.run(chat, chat, jidNormalizedUser(alt), null, null);
@@ -193,6 +204,8 @@ async function start() {
       } catch (e: any) {
         log("Could not fetch groups:", e?.message ?? e);
       }
+      // Catch-up: stored channels still showing their id instead of a name.
+      void channelNames.catchUp();
     }
     if (u.connection === "close") {
       const code = (u.lastDisconnect?.error as any)?.output?.statusCode;

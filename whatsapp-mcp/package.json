@@ -29,6 +29,7 @@
   "exports": {
     "./db": "./dist/db.js",
     "./paths": "./dist/paths.js",
-    "./tools": "./dist/tools.js"
+    "./tools": "./dist/tools.js",
+    "./newsletters": "./dist/newsletters.js"
   }
 }

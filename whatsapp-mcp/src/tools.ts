@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { openDb } from "./db.js";
 import { BRIDGE_FILE } from "./paths.js";
+import { isChannelJid } from "./newsletters.js";
 
 export interface WhatsAppToolOptions {
   /** Bridge base URL and shared token (remote mode). Defaults to bridge.json written by a local bridge. */
@@ -50,7 +51,8 @@ export function registerWhatsAppTools(server: McpServer, options: WhatsAppToolOp
       )
       .get(jid) as any;
     const pn = row?.pn ?? (jid.endsWith("@s.whatsapp.net") ? jid : null);
-    return row?.chat_name || row?.name || row?.notify || phoneOf(pn) || jid;
+    const chatName = row?.chat_name && row.chat_name !== jid ? row.chat_name : null;
+    return chatName || row?.name || row?.notify || phoneOf(pn) || jid;
   }
 
   const fmtTime = (ts: number) =>
@@ -151,22 +153,27 @@ export function registerWhatsAppTools(server: McpServer, options: WhatsAppToolOp
     "whatsapp_list_chats",
     {
       title: "List WhatsApp chats",
-      description: "List recent chats (most recent first), with unread counts and the last message.",
+      description:
+        "List recent chats (most recent first), with unread counts and the last message. " +
+        "Groups are marked (groupe), WhatsApp channels (@newsletter, read-only broadcasts) are marked (chaîne).",
       inputSchema: {
         query: z.string().optional().describe("Filter by name or number"),
         unread_only: z.boolean().default(false),
         groups: z.enum(["all", "only", "exclude"]).default("all"),
+        channels: z.enum(["all", "only", "exclude"]).default("all").describe("WhatsApp channels (@newsletter)"),
         limit: z.number().int().min(1).max(200).default(30),
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ query, unread_only, groups, limit }) =>
+    async ({ query, unread_only, groups, channels, limit }) =>
       run(() => {
         const where: string[] = ["ch.last_ts IS NOT NULL"];
         const params: any[] = [];
         if (unread_only) where.push("ch.unread > 0");
         if (groups === "only") where.push("ch.is_group = 1");
         if (groups === "exclude") where.push("ch.is_group = 0");
+        if (channels === "only") where.push("ch.jid LIKE '%@newsletter'");
+        if (channels === "exclude") where.push("ch.jid NOT LIKE '%@newsletter'");
         if (query) {
           where.push(`(lower(ch.name) LIKE ? OR ch.jid LIKE ? OR EXISTS (SELECT 1 FROM contacts co WHERE (co.jid = ch.jid OR co.lid = ch.jid) AND (lower(co.name) LIKE ? OR lower(co.notify) LIKE ? OR co.pn LIKE ?)))`);
           const l = `%${query.toLowerCase().replace(/^\+/, "")}%`;
@@ -180,11 +187,17 @@ export function registerWhatsAppTools(server: McpServer, options: WhatsAppToolOp
           )
           .all(...params, limit) as any[];
         if (!rows.length) return ok("No chats found.");
+        // Unread summary over the same filters (so channels="exclude" leaves channels out of it).
+        const totals = db
+          .prepare(`SELECT count(*) AS chats, coalesce(sum(ch.unread), 0) AS unread FROM chats ch WHERE ${where.join(" AND ")} AND ch.unread > 0`)
+          .get(...params) as any;
+        const summary = totals.unread ? `Non lus : ${totals.unread} message(s) dans ${totals.chats} discussion(s).\n` : "";
         return ok(
+          summary +
           rows
             .map((r) => {
               const last = r.last_text ? ` | ${r.last_from_me ? "Moi: " : ""}${String(r.last_text).slice(0, 80)}` : "";
-              return `${nameOf(r.jid)}${r.is_group ? " (groupe)" : ""}${r.unread ? ` [${r.unread} non lus]` : ""} - ${r.last_ts ? fmtTime(r.last_ts) : ""}${last}\n  jid: ${r.jid}`;
+              return `${nameOf(r.jid)}${r.is_group ? " (groupe)" : isChannelJid(r.jid) ? " (chaîne)" : ""}${r.unread ? ` [${r.unread} non lus]` : ""} - ${r.last_ts ? fmtTime(r.last_ts) : ""}${last}\n  jid: ${r.jid}`;
             })
             .join("\n")
         );
@@ -277,6 +290,11 @@ export function registerWhatsAppTools(server: McpServer, options: WhatsAppToolOp
         if (media_path && options.allowLocalPaths === false) return err("Local file paths are not accepted on this server; use media_url.");
         if (!text && !media_path && !mediaUrl) return err("Give text, a file, or both.");
         const c = resolveChat(to);
+        if (isChannelJid(c.jid))
+          return err(
+            `${nameOf(c.jid)} est une chaîne WhatsApp (${c.jid}) : on ne peut pas y envoyer de message, seuls ses administrateurs y publient. ` +
+              "Choisis une personne ou un groupe."
+          );
         let downloaded: string | undefined;
         try {
           if (mediaUrl) media_path = downloaded = await options.resolveMediaUrl!(mediaUrl);
