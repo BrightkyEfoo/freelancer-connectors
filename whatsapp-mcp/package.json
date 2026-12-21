@@ -30,6 +30,7 @@
     "./db": "./dist/db.js",
     "./paths": "./dist/paths.js",
     "./tools": "./dist/tools.js",
-    "./newsletters": "./dist/newsletters.js"
+    "./newsletters": "./dist/newsletters.js",
+    "./restart-notice": "./dist/restart-notice.js"
   }
 }

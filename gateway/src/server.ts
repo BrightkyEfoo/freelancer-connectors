@@ -16,8 +16,10 @@ import type { Config } from "./config.js";
 import { OAuthStore } from "./oauth/store.js";
 import { SingleUserOAuthProvider } from "./oauth/provider.js";
 import { createDownloader } from "./media.js";
+import { createBridgeWatcher, resendMailer } from "./alerts.js";
+import { join } from "node:path";
 import { FailureLimiter, hmac, randomToken, safeEqual, sign, unsign, verifyPassword, verifyTotp } from "./security.js";
-import { adminPage, consentPage, loginPage, messagePage, whatsappPage } from "./pages.js";
+import { adminPage, consentPage, loginPage, messagePage, whatsappPage, type AdminView } from "./pages.js";
 
 export const VERSION = "1.0.0";
 const SESSION_TTL = 12 * 3600_000;
@@ -183,11 +185,11 @@ export function createApp(cfg: Config) {
 
   app.get("/admin", requireSession, async (req, res) => {
     const t = await loadToken();
-    let whatsapp: { enabled: boolean; state?: string; me?: string; error?: string } = { enabled: !!cfg.bridge };
+    let whatsapp: AdminView["whatsapp"] = { enabled: !!cfg.bridge };
     if (cfg.bridge) {
       try {
         const s = await bridgeCall("/status");
-        whatsapp = { enabled: true, state: s.state, me: s.me };
+        whatsapp = { enabled: true, state: s.state, me: s.me, startedAt: s.started_at, revision: s.revision };
       } catch (e: any) {
         whatsapp = { enabled: true, error: e?.message ?? String(e) };
       }
@@ -338,7 +340,18 @@ export function createApp(cfg: Config) {
   }, 10 * 60_000);
   timer.unref();
 
+  let stopWatcher: (() => void) | undefined;
   async function init() {
+    if (cfg.bridge && cfg.alerts) {
+      const watcher = createBridgeWatcher({
+        probe: () => bridgeCall("/status"),
+        mail: resendMailer(cfg.alerts),
+        statePath: join(cfg.dataDir, "alerts", "state.json"),
+        publicUrl: cfg.publicUrl.origin,
+        log: (...a) => console.warn(...a),
+      });
+      stopWatcher = watcher.start();
+    }
     await mkdir(cfg.tmpDir, { recursive: true, mode: 0o700 });
     await mkdir(cfg.whatsappMediaDir, { recursive: true, mode: 0o700 }).catch(() => {});
     await downloader.purgeOld();
@@ -346,6 +359,7 @@ export function createApp(cfg: Config) {
 
   function close() {
     clearInterval(timer);
+    stopWatcher?.();
     store.db.close();
     waDb?.close();
   }

@@ -64,7 +64,7 @@ export interface AdminView {
   csrf: string;
   flash?: string;
   linkedin: { configured: boolean; name?: string; days?: number };
-  whatsapp: { enabled: boolean; state?: string; me?: string; error?: string };
+  whatsapp: { enabled: boolean; state?: string; me?: string; error?: string; startedAt?: string; revision?: string };
   sessions: { family: string; client_name: string | null; created_at: number; expires_at: number }[];
 }
 
@@ -82,6 +82,7 @@ export function adminPage(v: AdminView): string {
     : v.whatsapp.error
       ? `<p class="bad">Bridge injoignable : ${e(v.whatsapp.error)}</p>`
       : `<p>${v.whatsapp.state === "connected" ? `<span class="ok">Connecté</span> ${e(v.whatsapp.me ?? "")}` : `<span class="warn">${e(v.whatsapp.state ?? "inconnu")}</span>`}</p>
+${v.whatsapp.startedAt ? `<p class="muted">Dernier redémarrage du bridge : ${fmt(Date.parse(v.whatsapp.startedAt))}${v.whatsapp.revision ? ` (version ${e(v.whatsapp.revision)})` : ""}</p>` : ""}
 <a class="btn secondary" href="/admin/whatsapp">${v.whatsapp.state === "connected" ? "Détails" : "Lier WhatsApp (QR ou code)"}</a>`;
   const rows = v.sessions.length
     ? `<table>${v.sessions.map((s) => `<tr><td>${e(s.client_name ?? "Client MCP")}</td><td class="muted">depuis ${fmt(s.created_at)}</td></tr>`).join("")}</table>`

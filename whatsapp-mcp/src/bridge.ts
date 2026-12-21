@@ -31,6 +31,7 @@ import pino from "pino";
 import qrcode from "qrcode-terminal";
 import { openDb } from "./db.js";
 import { channelNameOf, createChannelNamer } from "./newsletters.js";
+import { createRestartNotice } from "./restart-notice.js";
 import { AUTH_DB_PATH, BRIDGE_FILE, DIR } from "./paths.js";
 
 const PORT = Number(process.env.WHATSAPP_BRIDGE_PORT ?? 8766);
@@ -65,6 +66,10 @@ const MEDIA_TYPES = new Set(["image", "video", "audio", "document", "sticker"]);
 const bumpUnread = db.prepare(`UPDATE chats SET unread = unread + 1 WHERE jid = ?`);
 
 const num = (v: unknown): number => (v == null ? 0 : typeof v === "number" ? v : Number(v as any));
+
+// "Bridge restarted" message to the user's own chat: once per process, at most every 10 min.
+const restartNotice = createRestartNotice({ db, revision: process.env.DEPLOY_REVISION?.trim() || undefined });
+const STARTED_AT = new Date(restartNotice.startedAt).toISOString();
 
 // Channel (@newsletter) names: looked up slowly, see newsletters.ts.
 const channelNames = createChannelNamer({
@@ -160,8 +165,11 @@ function tx(fn: () => void) {
 // ---------- socket ----------
 let sock: WASocket | null = null;
 let closeAuth: (() => void) | undefined;
-let status: { state: string; me?: string; qr?: string; since: string } = { state: "starting", since: new Date().toISOString() };
-const setStatus = (state: string, extra: object = {}) => (status = { state, since: new Date().toISOString(), ...extra });
+let status: { state: string; me?: string; qr?: string; since: string; started_at: string; revision?: string } = {
+  state: "starting", since: new Date().toISOString(), started_at: STARTED_AT, revision: process.env.DEPLOY_REVISION?.trim() || undefined,
+};
+const setStatus = (state: string, extra: object = {}) =>
+  (status = { state, since: new Date().toISOString(), started_at: STARTED_AT, revision: status.revision, ...extra });
 
 async function start() {
   closeAuth?.();
@@ -203,6 +211,14 @@ async function start() {
         tx(() => Object.values(groups).forEach((g) => upsertChat.run(g.id, g.subject, 1, null, 0, null)));
       } catch (e: any) {
         log("Could not fetch groups:", e?.message ?? e);
+      }
+      // Tell the user, in their own chat, that the bridge restarted. Not a message to a
+      // contact: outside the send queue and the daily count (`sends`).
+      const notice = restartNotice.take();
+      if (notice && s.user?.id) {
+        setTimeout(() => {
+          s.sendMessage(jidNormalizedUser(s.user!.id), { text: notice }).catch((e: any) => log("Restart notice not sent:", e?.message ?? e));
+        }, 5000);
       }
       // Catch-up: stored channels still showing their id instead of a name.
       void channelNames.catchUp();

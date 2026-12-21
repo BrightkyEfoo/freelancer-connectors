@@ -277,7 +277,8 @@ test("signed media links", async () => {
   const okRes = await get(link.pathname + link.search);
   assert.equal(okRes.status, 200);
   assert.equal(await okRes.text(), "jpegdata");
-  link.searchParams.set("sig", "x" + link.searchParams.get("sig")!.slice(1));
+  const sig = link.searchParams.get("sig")!;
+  link.searchParams.set("sig", (sig[0] === "x" ? "y" : "x") + sig.slice(1)); // always a different signature
   assert.equal((await get(link.pathname + link.search)).status, 403);
   assert.throws(() => gw.fileLink(join(DATA, "oauth", "oauth.db")));
   const forged = Buffer.from("../oauth/oauth.db").toString("base64url");

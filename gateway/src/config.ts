@@ -19,6 +19,8 @@ export interface Config {
   trustProxy: string | number | boolean;
   accessTokenTtl: number; // seconds
   refreshTokenTtl: number; // seconds
+  /** E-mail alert when WhatsApp is down (Resend). Null = disabled. */
+  alerts: { resendApiKey: string; to: string; from: string } | null;
 }
 
 function need(env: NodeJS.ProcessEnv, name: string): string {
@@ -60,5 +62,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trustProxy: /^\d+$/.test(trust) ? Number(trust) : trust === "true" ? true : trust === "false" ? false : trust,
     accessTokenTtl: Number(env.ACCESS_TOKEN_TTL ?? 3600),
     refreshTokenTtl: Number(env.REFRESH_TOKEN_TTL ?? 30 * 86400),
+    alerts:
+      env.RESEND_API_KEY?.trim() && env.ALERT_EMAIL_TO?.trim() && env.ALERT_EMAIL_FROM?.trim()
+        ? { resendApiKey: env.RESEND_API_KEY.trim(), to: env.ALERT_EMAIL_TO.trim(), from: env.ALERT_EMAIL_FROM.trim() }
+        : null,
   };
 }

@@ -31,6 +31,8 @@ services:
       WHATSAPP_DAILY_LIMIT: ${WHATSAPP_DAILY_LIMIT:-40}
       WHATSAPP_MIN_GAP_MS: ${WHATSAPP_MIN_GAP_MS:-6000}
       TZ: ${TZ:-Africa/Douala}
+      # Commit now running, written by the deploy script: named in the "bridge restarted" message.
+      DEPLOY_REVISION: ${DEPLOY_REVISION:-}
     volumes:
       - ./data:/data
     healthcheck:
