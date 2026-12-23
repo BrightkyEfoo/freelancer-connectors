@@ -112,7 +112,7 @@ export function registerLinkedInReaderTools(server: McpServer) {
     "linkedin_get_comments",
     {
       title: "Read the comments of a LinkedIn post",
-      description: `List the comments of a public post, each with its link (which linkedin_comment accepts, to reply). ${CREDIT}`,
+      description: `List the comments of a public post, each with its link. ${CREDIT}`,
       inputSchema: {
         post: postTarget,
         limit: z.number().int().min(1).max(100).default(20),

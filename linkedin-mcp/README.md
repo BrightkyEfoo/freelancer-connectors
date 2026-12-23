@@ -1,6 +1,6 @@
 # linkedin-mcp
 
-Serveur MCP qui permet à Claude de publier et de commenter avec **ton profil LinkedIn personnel**, via l'API officielle de LinkedIn (produit « Share on LinkedIn », scope `w_member_social`).
+Serveur MCP qui permet à Claude de publier sur **ton profil LinkedIn personnel**, via l'API officielle de LinkedIn (produit « Share on LinkedIn », scope `w_member_social`).
 
 ## Outils exposés à Claude
 
@@ -10,8 +10,6 @@ Serveur MCP qui permet à Claude de publier et de commenter avec **ton profil Li
 | `linkedin_save_draft` / `linkedin_list_drafts` / `linkedin_delete_draft` | Brouillons gardés en local, rien n'est envoyé |
 | `linkedin_publish_post` | Publie un texte seul ou avec des médias : 1 à 20 images, 1 vidéo, 1 PDF en carrousel ou un lien. Publie aussi un brouillon via `draft_id` |
 | `linkedin_delete_post` | Supprime un post grâce à son URN |
-| `linkedin_comment` | Commente un post (le tien ou celui d'un autre) à partir de son lien, ou répond à un commentaire si tu donnes le lien du commentaire |
-| `linkedin_delete_comment` | Supprime un de tes commentaires grâce à son URN ou son lien |
 | `linkedin_search_posts` | Recherche des posts publics : mots-clés avec AND/OR/NOT, date, type de contenu, auteur, entreprise, métier, secteur |
 | `linkedin_get_post` | Lit un post en entier : texte, compteurs, liens des médias |
 | `linkedin_get_comments` | Lit les commentaires d'un post, avec leurs réponses |
@@ -73,11 +71,8 @@ Dans Claude : « Qui est connecté sur LinkedIn ? », puis « Prépare un brouil
 - Les fichiers sont donnés par leur chemin absolu sur ton Mac, par ex. `/Users/macbookpro/Desktop/visuel.png`.
 - Erreur 426 : la version d'API est retirée. Mets `LINKEDIN_VERSION=AAAAMM` (un mois récent) dans l'env du serveur.
 - Erreur 403 : vérifie que le produit « Share on LinkedIn » est bien ajouté, puis relance `npm run auth`.
-- Commentaires :
-  - Copie le lien depuis LinkedIn : menu ··· du post, puis « Copier le lien vers le post ». Les liens courts `lnkd.in` ne sont pas lus.
-  - 1 250 caractères max, texte brut, sans mention cliquable ni image.
-  - Ils passent par `/v2/socialActions`. L'équivalent versionné `/rest/socialActions` est réservé aux apps « Community Management ».
 - Recherche et lecture (l'API officielle ne le permet pas) :
+  - Copie le lien depuis LinkedIn : menu ··· du post, puis « Copier le lien vers le post ». Les liens courts `lnkd.in` ne sont pas lus.
   - Passe par des extracteurs publics sur Apify, **sans utiliser ton compte LinkedIn**. Seuls les posts publics sont lus.
   - Crée un compte gratuit sur <https://console.apify.com/sign-up> (sans carte), copie le jeton dans *Settings > API & Integrations* et mets-le dans `APIFY_TOKEN` (en local : l'env du serveur MCP).
   - Le forfait gratuit donne 5 $ de crédit par mois, soit environ 2 500 posts ou commentaires. Reste sur ce forfait et n'ajoute pas de carte : une fois le crédit épuisé, les lectures s'arrêtent jusqu'au mois suivant. Chaque appel est plafonné à 0,25 $ de crédit.

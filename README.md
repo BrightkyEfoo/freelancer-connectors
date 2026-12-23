@@ -6,7 +6,7 @@ Des connecteurs (serveurs MCP) qui permettent à un freelance de piloter ses com
 
 | Connecteur | Statut |
 |---|---|
-| [`linkedin-mcp`](linkedin-mcp/) : publier et commenter avec son profil LinkedIn perso (API officielle), rechercher et lire des posts publics (Apify, gratuit) | v0.4 (images, vidéo, carrousel PDF, liens média, commentaires) |
+| [`linkedin-mcp`](linkedin-mcp/) : publier sur son profil LinkedIn perso (API officielle), rechercher et lire des posts publics (Apify, gratuit) | v0.4 (images, vidéo, carrousel PDF, liens média, recherche et lecture) |
 | [`whatsapp-mcp`](whatsapp-mcp/) : lire, chercher et envoyer sur son WhatsApp perso | v0.3 (médias, garde-fous anti-ban) |
 | [`gateway`](gateway/) : les deux connecteurs en un seul serveur MCP distant, protégé par OAuth | v1.0 |
 | `linkedin-prospection` : recherche, invitations et messages (service tiers) | à faire |

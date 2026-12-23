@@ -5,6 +5,7 @@ const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { registerLinkedInTools } = await import("linkedin-mcp/tools");
+const { parsePostUrn } = await import("linkedin-mcp/post-link");
 const { collectMedia, isLinkedInMediaUrl } = await import("linkedin-mcp/reader");
 
 const URN = "urn:li:activity:7100000000000000001";
@@ -33,6 +34,20 @@ async function call(name: string, args: Record<string, unknown>) {
   const r: any = await client.callTool({ name, arguments: args });
   return { content: r.content as any[], text: r.content.map((c: any) => c.text ?? "").join("\n") as string, isError: !!r.isError };
 }
+
+test("parsePostUrn reads the links LinkedIn gives, refuses the rest", () => {
+  for (const s of [
+    URN,
+    LINK,
+    `https://www.linkedin.com/feed/update/${encodeURIComponent(URN)}?utm_source=share`,
+    `${LINK}?commentUrn=${encodeURIComponent("urn:li:comment:(activity:7100000000000000001,7100000000000000002)")}`,
+    "https://fr.linkedin.com/posts/awa-b_ship-activity-1234567890123-now-activity-7100000000000000001-aB3d?utm_source=share",
+  ])
+    assert.equal(parsePostUrn(s), URN, s);
+  assert.equal(parsePostUrn("https://www.linkedin.com/posts/awa_x-ugcPost-7100000000000000009-Zz"), "urn:li:ugcPost:7100000000000000009");
+  for (const s of ["bonjour", "https://lnkd.in/abc", "https://www.linkedin.com/in/awa/", `https://notlinkedin.com/feed/update/${URN}`, "urn:li:person:abc"])
+    assert.throws(() => parsePostUrn(s), Error, s);
+});
 
 test("search: filters are passed on, cost is capped, media kinds are listed", async () => {
   answer = () =>
@@ -112,7 +127,7 @@ test("get_post: an unknown format is shown raw, an empty answer is explained", a
   assert.match(r.text, /Only public posts/);
 });
 
-test("get_comments: authors, nested replies, links to reply to", async () => {
+test("get_comments: authors, nested replies, links", async () => {
   const c = (id: string, name: string, commentary: string, extra = {}) => ({
     type: "comment",
     linkedinUrl: `${LINK}?commentUrn=${encodeURIComponent(`urn:li:comment:(activity:7100000000000000001,${id})`)}`,

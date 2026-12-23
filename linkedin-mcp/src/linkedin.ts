@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { loadToken, type StoredToken } from "./store.js";
 
-export const API = "https://api.linkedin.com";
+const API = "https://api.linkedin.com";
 // Versioned API month (YYYYMM). LinkedIn retires versions after about a year.
 export const LINKEDIN_VERSION = process.env.LINKEDIN_VERSION ?? "202608";
 export const MAX_POST_LENGTH = 3000;
@@ -30,7 +30,7 @@ export async function requireToken(): Promise<StoredToken> {
   return token;
 }
 
-export function headers(token: string, extra: Record<string, string> = {}): Record<string, string> {
+function headers(token: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
     "LinkedIn-Version": LINKEDIN_VERSION,
@@ -39,7 +39,7 @@ export function headers(token: string, extra: Record<string, string> = {}): Reco
   };
 }
 
-export async function fail(res: Response, what: string): Promise<never> {
+async function fail(res: Response, what: string): Promise<never> {
   const body = await res.text().catch(() => "");
   let hint = "";
   if (res.status === 401) hint = ` The token is invalid or revoked. ${RECONNECT_HINT}.`;

@@ -1,5 +1,5 @@
 import { LinkedInError } from "./linkedin.js";
-import { parseTarget } from "./comments.js";
+import { parsePostUrn } from "./post-link.js";
 
 /**
  * Searching and reading posts. LinkedIn's official API doesn't offer it to self-serve apps, so this
@@ -106,7 +106,7 @@ export async function readPost(target: string): Promise<Post> {
   return { ...post, url: post.url || url };
 }
 
-const postLink = (target: string) => `https://www.linkedin.com/feed/update/${parseTarget(target).post}/`;
+const postLink = (target: string) => `https://www.linkedin.com/feed/update/${parsePostUrn(target)}/`;
 
 // ---------- comments ----------
 export interface PostComment {

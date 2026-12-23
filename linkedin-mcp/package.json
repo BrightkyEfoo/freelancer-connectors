@@ -27,7 +27,7 @@
   },
   "exports": {
     "./lib": "./dist/linkedin.js",
-    "./comments": "./dist/comments.js",
+    "./post-link": "./dist/post-link.js",
     "./reader": "./dist/reader.js",
     "./store": "./dist/store.js",
     "./tools": "./dist/tools.js",
