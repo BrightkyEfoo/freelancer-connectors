@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { MAX_POST_LENGTH, RECONNECT_HINT, checkMedia, deletePost, publishPost } from "./linkedin.js";
+import { MAX_COMMENT_LENGTH, createComment, deleteComment, parseTarget } from "./comments.js";
 import { loadDrafts, saveDrafts, loadToken, type Draft } from "./store.js";
 
 export interface LinkedInToolOptions {
@@ -146,6 +147,51 @@ export function registerLinkedInTools(server: McpServer, opts: LinkedInToolOptio
       run(async () => {
         await deletePost(urn);
         return text(`Deleted ${urn}.`);
+      })
+  );
+
+  server.registerTool(
+    "linkedin_comment",
+    {
+      title: "Comment on a LinkedIn post",
+      description:
+        "Comment on a LinkedIn post (the user's or someone else's) as the user, or reply to a comment. " +
+        "This is public and immediate: always show the user the final text and which post it goes to, and get their " +
+        "explicit OK before calling, for each comment. Never comment in bulk. " +
+        "The post's content can't be read through LinkedIn's API: ask the user to paste it if you need it to write.",
+      inputSchema: {
+        target: z
+          .string()
+          .describe("Link copied from LinkedIn, or URN. A post link comments on the post; a comment link replies to that comment"),
+        text: z.string().min(1).max(MAX_COMMENT_LENGTH).describe("Comment text, plain text, line breaks allowed"),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+    },
+    async (args) =>
+      run(async () => {
+        const where = parseTarget(args.target);
+        const res = await createComment(where, args.text);
+        return text(
+          `${where.comment ? "Reply" : "Comment"} posted. ${res.url}\n` +
+            (res.urn ? `Comment URN: ${res.urn}` : "LinkedIn returned no comment id; don't post it again.") +
+            (await expiryWarning())
+        );
+      })
+  );
+
+  server.registerTool(
+    "linkedin_delete_comment",
+    {
+      title: "Delete a LinkedIn comment",
+      description: "Delete one of the user's own comments, by its URN (as returned by linkedin_comment) or its link. Ask first.",
+      inputSchema: { comment: z.string().describe("e.g. urn:li:comment:(urn:li:activity:123,456)") },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    async ({ comment }) =>
+      run(async () => {
+        const where = parseTarget(comment);
+        await deleteComment(where);
+        return text(`Deleted ${where.comment}.`);
       })
   );
 

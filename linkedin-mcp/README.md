@@ -1,6 +1,6 @@
 # linkedin-mcp
 
-Serveur MCP qui permet à Claude de publier sur **ton profil LinkedIn personnel**, via l'API officielle de LinkedIn (produit « Share on LinkedIn », scope `w_member_social`).
+Serveur MCP qui permet à Claude de publier et de commenter avec **ton profil LinkedIn personnel**, via l'API officielle de LinkedIn (produit « Share on LinkedIn », scope `w_member_social`).
 
 ## Outils exposés à Claude
 
@@ -10,6 +10,8 @@ Serveur MCP qui permet à Claude de publier sur **ton profil LinkedIn personnel*
 | `linkedin_save_draft` / `linkedin_list_drafts` / `linkedin_delete_draft` | Brouillons gardés en local, rien n'est envoyé |
 | `linkedin_publish_post` | Publie un texte seul ou avec des médias : 1 à 20 images, 1 vidéo, 1 PDF en carrousel ou un lien. Publie aussi un brouillon via `draft_id` |
 | `linkedin_delete_post` | Supprime un post grâce à son URN |
+| `linkedin_comment` | Commente un post (le tien ou celui d'un autre) à partir de son lien, ou répond à un commentaire si tu donnes le lien du commentaire |
+| `linkedin_delete_comment` | Supprime un de tes commentaires grâce à son URN ou son lien |
 
 Claude doit toujours te montrer le texte final et attendre ton OK avant de publier. C'est écrit dans la description de l'outil, et Claude Desktop te demande aussi d'approuver chaque appel.
 
@@ -67,4 +69,9 @@ Dans Claude : « Qui est connecté sur LinkedIn ? », puis « Prépare un brouil
 - Les fichiers sont donnés par leur chemin absolu sur ton Mac, par ex. `/Users/macbookpro/Desktop/visuel.png`.
 - Erreur 426 : la version d'API est retirée. Mets `LINKEDIN_VERSION=AAAAMM` (un mois récent) dans l'env du serveur.
 - Erreur 403 : vérifie que le produit « Share on LinkedIn » est bien ajouté, puis relance `npm run auth`.
+- Commentaires :
+  - Copie le lien depuis LinkedIn : menu ··· du post, puis « Copier le lien vers le post ». Les liens courts `lnkd.in` ne sont pas lus.
+  - 1 250 caractères max, texte brut, sans mention cliquable ni image.
+  - L'API ne permet pas de **lire** le post : colle son texte à Claude si tu veux qu'il rédige le commentaire.
+  - Ils passent par `/v2/socialActions`. L'équivalent versionné `/rest/socialActions` est réservé aux apps « Community Management ».
 - Ce connecteur ne fait **pas** de prospection (recherche, invitations, messages) : l'API officielle ne le permet pas. Ce sera l'étape 3 du plan.
