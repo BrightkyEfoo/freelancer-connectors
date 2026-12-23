@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { MAX_POST_LENGTH, RECONNECT_HINT, checkMedia, deletePost, publishPost } from "./linkedin.js";
 import { MAX_COMMENT_LENGTH, createComment, deleteComment, parseTarget } from "./comments.js";
+import { registerLinkedInReaderTools } from "./reader-tools.js";
 import { loadDrafts, saveDrafts, loadToken, type Draft } from "./store.js";
 
 export interface LinkedInToolOptions {
@@ -23,6 +24,7 @@ async function expiryWarning(): Promise<string> {
 
 /** Registers the linkedin_* tools on an MCP server (local stdio or remote HTTP). */
 export function registerLinkedInTools(server: McpServer, opts: LinkedInToolOptions = {}) {
+  registerLinkedInReaderTools(server);
   const allowLocal = opts.allowLocalPaths ?? true;
   const NO_LOCAL = "Local file paths are not accepted on this server; use media_urls (https links) instead.";
   const text = (s: string) => ({ content: [{ type: "text" as const, text: s }] });
@@ -158,7 +160,7 @@ export function registerLinkedInTools(server: McpServer, opts: LinkedInToolOptio
         "Comment on a LinkedIn post (the user's or someone else's) as the user, or reply to a comment. " +
         "This is public and immediate: always show the user the final text and which post it goes to, and get their " +
         "explicit OK before calling, for each comment. Never comment in bulk. " +
-        "The post's content can't be read through LinkedIn's API: ask the user to paste it if you need it to write.",
+        "Read the post first (linkedin_get_post), or ask the user to paste it if reading isn't set up.",
       inputSchema: {
         target: z
           .string()

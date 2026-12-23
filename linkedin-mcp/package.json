@@ -28,6 +28,7 @@
   "exports": {
     "./lib": "./dist/linkedin.js",
     "./comments": "./dist/comments.js",
+    "./reader": "./dist/reader.js",
     "./store": "./dist/store.js",
     "./tools": "./dist/tools.js",
     "./oauth": "./dist/oauth.js"

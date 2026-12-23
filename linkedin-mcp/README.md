@@ -12,6 +12,10 @@ Serveur MCP qui permet à Claude de publier et de commenter avec **ton profil Li
 | `linkedin_delete_post` | Supprime un post grâce à son URN |
 | `linkedin_comment` | Commente un post (le tien ou celui d'un autre) à partir de son lien, ou répond à un commentaire si tu donnes le lien du commentaire |
 | `linkedin_delete_comment` | Supprime un de tes commentaires grâce à son URN ou son lien |
+| `linkedin_search_posts` | Recherche des posts publics : mots-clés avec AND/OR/NOT, date, type de contenu, auteur, entreprise, métier, secteur |
+| `linkedin_get_post` | Lit un post en entier : texte, compteurs, liens des médias |
+| `linkedin_get_comments` | Lit les commentaires d'un post, avec leurs réponses |
+| `linkedin_get_media` | Ouvre les images et les pages de carrousel d'un post pour que Claude les voie |
 
 Claude doit toujours te montrer le texte final et attendre ton OK avant de publier. C'est écrit dans la description de l'outil, et Claude Desktop te demande aussi d'approuver chaque appel.
 
@@ -72,6 +76,11 @@ Dans Claude : « Qui est connecté sur LinkedIn ? », puis « Prépare un brouil
 - Commentaires :
   - Copie le lien depuis LinkedIn : menu ··· du post, puis « Copier le lien vers le post ». Les liens courts `lnkd.in` ne sont pas lus.
   - 1 250 caractères max, texte brut, sans mention cliquable ni image.
-  - L'API ne permet pas de **lire** le post : colle son texte à Claude si tu veux qu'il rédige le commentaire.
   - Ils passent par `/v2/socialActions`. L'équivalent versionné `/rest/socialActions` est réservé aux apps « Community Management ».
+- Recherche et lecture (l'API officielle ne le permet pas) :
+  - Passe par des extracteurs publics sur Apify, **sans utiliser ton compte LinkedIn**. Seuls les posts publics sont lus.
+  - Crée un compte gratuit sur <https://console.apify.com/sign-up> (sans carte), copie le jeton dans *Settings > API & Integrations* et mets-le dans `APIFY_TOKEN` (en local : l'env du serveur MCP).
+  - Le forfait gratuit donne 5 $ de crédit par mois, soit environ 2 500 posts ou commentaires. Reste sur ce forfait et n'ajoute pas de carte : une fois le crédit épuisé, les lectures s'arrêtent jusqu'au mois suivant. Chaque appel est plafonné à 0,25 $ de crédit.
+  - Vidéos et fichiers PDF : Claude reçoit le lien, il ne peut pas les regarder. Les pages d'un carrousel sont lues en images quand la source les donne.
+  - Extraire des données de LinkedIn est contraire à ses conditions d'utilisation, même via un tiers : garde un usage personnel et modéré.
 - Ce connecteur ne fait **pas** de prospection (recherche, invitations, messages) : l'API officielle ne le permet pas. Ce sera l'étape 3 du plan.
