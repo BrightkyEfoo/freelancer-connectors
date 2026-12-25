@@ -4,7 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { requireToken } from "./linkedin.js";
 import { registerLinkedInTools } from "./tools.js";
 
-const server = new McpServer({ name: "linkedin", version: "0.3.0" });
+const server = new McpServer({ name: "linkedin", version: "0.4.0" });
 registerLinkedInTools(server);
 
 // Warn early (on stderr, never stdout) if the token is missing or expired.

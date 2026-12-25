@@ -10,6 +10,10 @@ Serveur MCP qui permet à Claude de publier sur **ton profil LinkedIn personnel*
 | `linkedin_save_draft` / `linkedin_list_drafts` / `linkedin_delete_draft` | Brouillons gardés en local, rien n'est envoyé |
 | `linkedin_publish_post` | Publie un texte seul ou avec des médias : 1 à 20 images, 1 vidéo, 1 PDF en carrousel ou un lien. Publie aussi un brouillon via `draft_id` |
 | `linkedin_delete_post` | Supprime un post grâce à son URN |
+| `linkedin_search_posts` | Recherche des posts publics : mots-clés avec AND/OR/NOT, date, type de contenu, auteur, entreprise, métier, secteur |
+| `linkedin_get_post` | Lit un post en entier : texte, compteurs, liens des médias |
+| `linkedin_get_comments` | Lit les commentaires d'un post, avec leurs réponses |
+| `linkedin_get_media` | Ouvre les images et les pages de carrousel d'un post pour que Claude les voie |
 
 Claude doit toujours te montrer le texte final et attendre ton OK avant de publier. C'est écrit dans la description de l'outil, et Claude Desktop te demande aussi d'approuver chaque appel.
 
@@ -67,4 +71,11 @@ Dans Claude : « Qui est connecté sur LinkedIn ? », puis « Prépare un brouil
 - Les fichiers sont donnés par leur chemin absolu sur ton Mac, par ex. `/Users/macbookpro/Desktop/visuel.png`.
 - Erreur 426 : la version d'API est retirée. Mets `LINKEDIN_VERSION=AAAAMM` (un mois récent) dans l'env du serveur.
 - Erreur 403 : vérifie que le produit « Share on LinkedIn » est bien ajouté, puis relance `npm run auth`.
+- Recherche et lecture (l'API officielle ne le permet pas) :
+  - Copie le lien depuis LinkedIn : menu ··· du post, puis « Copier le lien vers le post ». Les liens courts `lnkd.in` ne sont pas lus.
+  - Passe par des extracteurs publics sur Apify, **sans utiliser ton compte LinkedIn**. Seuls les posts publics sont lus.
+  - Crée un compte gratuit sur <https://console.apify.com/sign-up> (sans carte), copie le jeton dans *Settings > API & Integrations* et mets-le dans `APIFY_TOKEN` (en local : l'env du serveur MCP).
+  - Le forfait gratuit donne 5 $ de crédit par mois, soit environ 2 500 posts ou commentaires. Reste sur ce forfait et n'ajoute pas de carte : une fois le crédit épuisé, les lectures s'arrêtent jusqu'au mois suivant. Chaque appel est plafonné à 0,25 $ de crédit.
+  - Vidéos et fichiers PDF : Claude reçoit le lien, il ne peut pas les regarder. Les pages d'un carrousel sont lues en images quand la source les donne.
+  - Extraire des données de LinkedIn est contraire à ses conditions d'utilisation, même via un tiers : garde un usage personnel et modéré.
 - Ce connecteur ne fait **pas** de prospection (recherche, invitations, messages) : l'API officielle ne le permet pas. Ce sera l'étape 3 du plan.

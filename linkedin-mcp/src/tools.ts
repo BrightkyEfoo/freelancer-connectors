@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { MAX_POST_LENGTH, RECONNECT_HINT, checkMedia, deletePost, publishPost } from "./linkedin.js";
+import { registerLinkedInReaderTools } from "./reader-tools.js";
 import { loadDrafts, saveDrafts, loadToken, type Draft } from "./store.js";
 
 export interface LinkedInToolOptions {
@@ -22,6 +23,7 @@ async function expiryWarning(): Promise<string> {
 
 /** Registers the linkedin_* tools on an MCP server (local stdio or remote HTTP). */
 export function registerLinkedInTools(server: McpServer, opts: LinkedInToolOptions = {}) {
+  registerLinkedInReaderTools(server);
   const allowLocal = opts.allowLocalPaths ?? true;
   const NO_LOCAL = "Local file paths are not accepted on this server; use media_urls (https links) instead.";
   const text = (s: string) => ({ content: [{ type: "text" as const, text: s }] });
