@@ -30,7 +30,7 @@ const FILE_LINK_TTL = 15 * 60_000;
 
 const INSTRUCTIONS =
   "Brightky Connectors: the user's own LinkedIn profile, Facebook Pages and personal WhatsApp. " +
-  "Before publishing a LinkedIn or Facebook post or sending a WhatsApp message, always show the exact text (and recipient) and wait for an explicit OK. " +
+  "Before publishing a LinkedIn or Facebook post or status, or sending a WhatsApp message, always show the exact text (and recipient or audience) and wait for an explicit OK. " +
   "Never send bulk or unsolicited WhatsApp messages. To attach files, pass https links (media_urls / media_url).";
 
 export function createApp(cfg: Config) {

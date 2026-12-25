@@ -26,6 +26,9 @@ Claude ── serveur MCP (lit la base, envoie via le bridge)
 | `whatsapp_search_messages` | Recherche dans tous les messages, ou dans une seule discussion |
 | `whatsapp_get_media` | Ouvrir une photo, une vidéo, une note vocale ou un document reçu. Claude **voit** les images ; les autres fichiers sont enregistrés sur ton Mac |
 | `whatsapp_send_message` | Envoyer un texte ou un fichier. Images et vidéos s'affichent directement dans la discussion ; avec `as_document`, elles partent en pièce jointe (qualité d'origine). Un audio peut partir en note vocale. Les PDF, Word, Excel… partent en pièce jointe |
+| `whatsapp_status_audience` | Qui verrait un statut publié maintenant, et les statuts publiés par Claude depuis 24 h |
+| `whatsapp_publish_status` | Publier un statut (24 h) : texte sur fond coloré, image JPG/PNG ou vidéo MP4 avec légende |
+| `whatsapp_delete_status` | Supprimer pour tout le monde un statut publié par Claude |
 
 Claude doit toujours te montrer le destinataire et le texte, puis attendre ton OK avant d'envoyer.
 
@@ -64,10 +67,16 @@ claude mcp add -s user whatsapp -- "$(which node)" --no-warnings /CHEMIN/ABSOLU/
 - « Réponds à Paul : “Je te l'envoie demain matin” », puis Claude te montre le message et attend ton OK.
 - « Envoie le PDF /Users/macbookpro/Desktop/devis.pdf à +237 6XX XX XX XX avec “Voici le devis” ».
 
+## Statuts et confidentialité
+Un statut part toujours selon le réglage de ton téléphone (WhatsApp > Réglages > Confidentialité > Statut) : *Mes contacts*, *Mes contacts sauf…* ou *Partager seulement avec…*. Avec un appareil lié, c'est l'expéditeur qui dresse la liste des destinataires. Le bridge relit donc, juste avant chaque publication, ton réglage, ton carnet d'adresses et tes contacts bloqués.
+
+En cas de doute (réglage illisible, liste personnalisée non prise en charge, personne exclue impossible à identifier), **rien n'est publié**. L'audience ne se change pas depuis Claude, seulement sur le téléphone.
+
 ## Garde-fous anti-blocage
 Aucun outil ne peut garantir à 100 % que WhatsApp ne bloquera pas un numéro. Le bridge applique quand même les règles qui évitent les cas classiques :
 - **Rythme humain** : un message à la fois, au moins 6 secondes d'écart avec un délai aléatoire, et l'indicateur « en train d'écrire… » avant chaque envoi.
 - **Plafond quotidien** : 40 messages par jour envoyés via Claude. Réglable avec `WHATSAPP_DAILY_LIMIT`.
+- **Statuts** : 5 par jour au maximum via Claude, réglable avec `WHATSAPP_STATUS_DAILY_LIMIT`.
 - **Verrou nouveaux contacts** : refus d'écrire à un numéro avec qui tu n'as jamais échangé, sauf si tu le confirmes explicitement (`allow_new_contact`). C'est la première cause de bannissement.
 - **Discrétion** : le bridge ne te met pas « en ligne » et ne coupe pas les notifications de ton téléphone.
 - À éviter quand même : les messages identiques à beaucoup de gens, et les liens raccourcis envoyés à des inconnus.

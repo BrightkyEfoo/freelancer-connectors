@@ -306,6 +306,88 @@ export function registerWhatsAppTools(server: McpServer, options: WhatsAppToolOp
       })
   );
 
+  // ---------- statuses (24 h stories) ----------
+  const audienceText = (r: { mode: string; listed: number; count: number }) => {
+    const rule =
+      r.mode === "whitelist" ? "Partager seulement avec..." : r.mode === "blacklist" ? `Mes contacts sauf... (${r.listed} exclu(s))` : "Mes contacts";
+    return `${r.count} personne(s), réglage du téléphone : ${rule}`;
+  };
+
+  server.registerTool(
+    "whatsapp_status_audience",
+    {
+      title: "Who can see WhatsApp statuses",
+      description:
+        "Who would receive a WhatsApp status (24 h story) published now, according to the privacy setting on the user's phone, " +
+        "and the statuses published through Claude in the last 24 hours with their ids. Call it before whatsapp_publish_status.",
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async () =>
+      run(async () => {
+        const r = await bridge("/statuses");
+        const list = r.active.length
+          ? r.active.map((s: any) => `- ${fmtTime(s.ts)} [${s.type}] ${s.text ?? ""} (id: ${s.id})`).join("\n")
+          : "aucun";
+        const who = r.error ? `Audience inconnue, publication impossible : ${r.error}` : `Visible par ${audienceText(r)}.`;
+        const pending = r.publishing ? "\nUn statut est en cours d'envoi." : "";
+        return ok(`${who}${pending}\nStatuts publiés par Claude depuis 24 h : ${list.startsWith("-") ? "\n" + list : list}`);
+      })
+  );
+
+  server.registerTool(
+    "whatsapp_publish_status",
+    {
+      title: "Publish a WhatsApp status",
+      description:
+        "Publish a status (story visible for 24 h) on the user's own WhatsApp: a text on a coloured background, or an image/video with `text` as caption. " +
+        "Always show the exact content and the audience (whatsapp_status_audience) and get an explicit OK first. " +
+        "The audience is always the status privacy setting of the user's phone, read again at publishing time; it can't be changed from here. " +
+        "Nothing is published if that setting can't be read. Can take a minute or more with many contacts: if the call times out, " +
+        "check whatsapp_status_audience before trying again, to avoid publishing twice.",
+      inputSchema: {
+        text: z.string().max(700).optional().describe("Text of the status, or caption of the media"),
+        ...(options.allowLocalPaths === false
+          ? {}
+          : { media_path: z.string().optional().describe("Absolute path to a local JPG, PNG or MP4 file") }),
+        ...(options.resolveMediaUrl ? { media_url: z.string().url().optional().describe("HTTPS link of a JPG, PNG or MP4 file") } : {}),
+        background: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe("Background colour of a text status, e.g. #2F5BFF"),
+        font: z.number().int().min(0).max(5).optional().describe("Font of a text status (0 to 5)"),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+    },
+    async (args) =>
+      run(async () => {
+        const { text, background, font } = args;
+        const mediaUrl = (args as any).media_url as string | undefined;
+        let media_path = (args as any).media_path as string | undefined;
+        if (media_path && options.allowLocalPaths === false) return err("Local file paths are not accepted on this server; use media_url.");
+        if (!text?.trim() && !media_path && !mediaUrl) return err("Give text, a file, or both.");
+        let downloaded: string | undefined;
+        try {
+          if (mediaUrl) media_path = downloaded = await options.resolveMediaUrl!(mediaUrl);
+          const r = await bridge("/statuses", { text, media_path, background, font });
+          return ok(`Statut envoyé à ${audienceText(r)}. Id : ${r.id}.`);
+        } finally {
+          if (downloaded) await options.cleanupMedia?.(downloaded);
+        }
+      })
+  );
+
+  server.registerTool(
+    "whatsapp_delete_status",
+    {
+      title: "Delete a WhatsApp status",
+      description: "Delete, for everyone, a status published with whatsapp_publish_status. Ids are listed by whatsapp_status_audience. Get the user's OK first.",
+      inputSchema: { status_id: z.string() },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    async ({ status_id }) =>
+      run(async () => {
+        await bridge("/statuses/delete", { id: status_id });
+        return ok(`Suppression du statut ${status_id} envoyée.`);
+      })
+  );
+
   server.registerTool(
     "whatsapp_get_media",
     {
