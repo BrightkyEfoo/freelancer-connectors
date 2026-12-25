@@ -3,10 +3,12 @@ FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY linkedin-mcp/package.json linkedin-mcp/
+COPY facebook-mcp/package.json facebook-mcp/
 COPY whatsapp-mcp/package.json whatsapp-mcp/
 COPY gateway/package.json gateway/
 RUN npm ci --no-audit --no-fund
 COPY linkedin-mcp linkedin-mcp
+COPY facebook-mcp facebook-mcp
 COPY whatsapp-mcp whatsapp-mcp
 COPY gateway gateway
 RUN npm run build && npm prune --omit=dev && rm -rf */src gateway/dist/*.test.js

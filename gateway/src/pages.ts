@@ -44,7 +44,7 @@ export function consentPage(o: { reqId: string; csrf: string; clientName: string
   return layout(
     "Autoriser l'accès",
     `<div class="card"><h1>Autoriser l'accès à tes connecteurs ?</h1>
-<p><b>${e(o.clientName)}</b> demande l'accès à LinkedIn et WhatsApp via ce serveur.</p>
+<p><b>${e(o.clientName)}</b> demande l'accès à LinkedIn, Facebook et WhatsApp via ce serveur.</p>
 <p class="muted">Retour vers : <code>${e(o.redirectHost)}</code>. N'accepte que si tu viens de lancer la connexion depuis Claude.</p>
 <form method="post" action="/consent" class="row">
 <input type="hidden" name="req" value="${e(o.reqId)}"><input type="hidden" name="csrf" value="${e(o.csrf)}">
@@ -64,6 +64,7 @@ export interface AdminView {
   csrf: string;
   flash?: string;
   linkedin: { configured: boolean; name?: string; days?: number };
+  facebook: { configured: boolean; pages?: string[] };
   whatsapp: { enabled: boolean; state?: string; me?: string; error?: string; startedAt?: string; revision?: string };
   sessions: { family: string; client_name: string | null; created_at: number; expires_at: number }[];
 }
@@ -71,6 +72,11 @@ export interface AdminView {
 const fmt = (ms: number) => new Date(ms).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
 
 export function adminPage(v: AdminView): string {
+  const fb = !v.facebook.configured
+    ? `<p class="muted">Désactivé : FACEBOOK_APP_ID / FACEBOOK_APP_SECRET manquants dans .env.</p>`
+    : !v.facebook.pages?.length
+      ? `<p class="warn">Pas connecté.</p><a class="btn" href="/admin/facebook/connect">Connecter Facebook</a>`
+      : `<p><span class="ok">Connecté</span> · ${e(v.facebook.pages.join(", "))}</p><a class="btn secondary" href="/admin/facebook/connect">Reconnecter Facebook</a>`;
   const li = !v.linkedin.configured
     ? `<p class="bad">LINKEDIN_CLIENT_ID / LINKEDIN_CLIENT_SECRET manquants dans .env.</p>`
     : v.linkedin.days === undefined
@@ -91,6 +97,7 @@ ${v.whatsapp.startedAt ? `<p class="muted">Dernier redémarrage du bridge : ${fm
     "Administration",
     `${v.flash ? `<p class="card ok">${e(v.flash)}</p>` : ""}
 <div class="card"><h2>LinkedIn</h2>${li}</div>
+<div class="card"><h2>Facebook</h2>${fb}</div>
 <div class="card"><h2>WhatsApp</h2>${wa}</div>
 <div class="card"><h2>Apps connectées (Claude)</h2>${rows}
 <form method="post" action="/admin/revoke"><input type="hidden" name="csrf" value="${e(v.csrf)}">
@@ -113,5 +120,20 @@ ${!linked ? `<form method="post" action="/admin/whatsapp/pair"><input type="hidd
 <button class="secondary">Obtenir un code</button></form>` : ""}
 <a class="btn secondary" href="/admin">Retour</a></div>`,
     { refresh: linked || o.pairCode ? undefined : 5 }
+  );
+}
+
+/** Public page: the privacy policy and data deletion instructions Meta requires for the app. */
+export function privacyPage(contact: string | null): string {
+  const who = contact ? `<code>${e(contact)}</code>` : "l'administrateur de ce serveur";
+  return layout(
+    "Confidentialité",
+    `<div class="card"><h1>Politique de confidentialité</h1>
+<p>Brightky Connectors est un outil privé. Seul son administrateur peut s'y connecter, pour publier sur ses propres comptes.</p>
+<h2>Données conservées</h2>
+<p>Pour Facebook : le nom de l'administrateur, le nom et l'identifiant de ses Pages, et les jetons d'accès qui permettent d'y publier. Ces données restent sur ce serveur. Elles ne sont ni vendues ni utilisées pour de la publicité.</p>
+<p>Le contenu des Pages demandé par l'administrateur est transmis à l'assistant IA qu'il a connecté à cet outil.</p>
+<h2 id="suppression">Supprimer ses données</h2>
+<p>Retire l'application dans Facebook, « Paramètres » puis « Applications et sites web » : les accès sont aussitôt révoqués. Pour effacer aussi les données enregistrées ici, contacte ${who}.</p></div>`
   );
 }

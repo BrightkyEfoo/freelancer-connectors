@@ -10,6 +10,9 @@ import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middlew
 import { registerLinkedInTools } from "linkedin-mcp/tools";
 import { loadToken } from "linkedin-mcp/store";
 import { linkedInAuthUrl, exchangeLinkedInCode } from "linkedin-mcp/oauth";
+import { registerFacebookTools } from "facebook-mcp/tools";
+import { loadAccount } from "facebook-mcp/store";
+import { exchangeFacebookCode, facebookAuthUrl } from "facebook-mcp/oauth";
 import { registerWhatsAppTools } from "whatsapp-mcp/tools";
 import { openDb } from "whatsapp-mcp/db";
 import type { Config } from "./config.js";
@@ -19,15 +22,15 @@ import { createDownloader } from "./media.js";
 import { createBridgeWatcher, resendMailer } from "./alerts.js";
 import { join } from "node:path";
 import { FailureLimiter, hmac, randomToken, safeEqual, sign, unsign, verifyPassword, verifyTotp } from "./security.js";
-import { adminPage, consentPage, loginPage, messagePage, whatsappPage, type AdminView } from "./pages.js";
+import { adminPage, consentPage, loginPage, messagePage, privacyPage, whatsappPage, type AdminView } from "./pages.js";
 
 export const VERSION = "1.0.0";
 const SESSION_TTL = 12 * 3600_000;
 const FILE_LINK_TTL = 15 * 60_000;
 
 const INSTRUCTIONS =
-  "Brightky Connectors: the user's own LinkedIn profile and personal WhatsApp. " +
-  "Before publishing a LinkedIn post or sending a WhatsApp message, always show the exact text (and recipient) and wait for an explicit OK. " +
+  "Brightky Connectors: the user's own LinkedIn profile, Facebook Pages and personal WhatsApp. " +
+  "Before publishing a LinkedIn or Facebook post or sending a WhatsApp message, always show the exact text (and recipient) and wait for an explicit OK. " +
   "Never send bulk or unsolicited WhatsApp messages. To attach files, pass https links (media_urls / media_url).";
 
 export function createApp(cfg: Config) {
@@ -46,6 +49,7 @@ export function createApp(cfg: Config) {
   const ipLimiter = new FailureLimiter(5, 15 * 60_000);
   const globalLimiter = new FailureLimiter(30, 15 * 60_000);
   const linkedInStates = new Map<string, number>();
+  const facebookStates = new Map<string, number>();
   let lastTotpStep = 0;
 
   const app = express();
@@ -109,6 +113,9 @@ export function createApp(cfg: Config) {
 
   app.get("/", (_req, res) => res.redirect(302, "/admin"));
   app.get("/healthz", (_req, res) => res.json({ ok: true, version: VERSION }));
+
+  // Public: Meta asks for a privacy policy and data deletion instructions before an app goes live.
+  app.get("/privacy", (_req, res) => html(res, privacyPage(cfg.privacyContact)));
 
   app.get("/login", (req, res) => html(res, loginPage({ next: safeNext(req.query.next) })));
   app.post("/login", form, (req, res) => {
@@ -185,6 +192,7 @@ export function createApp(cfg: Config) {
 
   app.get("/admin", requireSession, async (req, res) => {
     const t = await loadToken();
+    const fb = await loadAccount();
     let whatsapp: AdminView["whatsapp"] = { enabled: !!cfg.bridge };
     if (cfg.bridge) {
       try {
@@ -194,7 +202,7 @@ export function createApp(cfg: Config) {
         whatsapp = { enabled: true, error: e?.message ?? String(e) };
       }
     }
-    const flash = { linkedin: "LinkedIn connecté.", revoked: "Toutes les apps ont été déconnectées." }[String(req.query.ok ?? "")];
+    const flash = { linkedin: "LinkedIn connecté.", facebook: "Facebook connecté.", revoked: "Toutes les apps ont été déconnectées." }[String(req.query.ok ?? "")];
     html(
       res,
       adminPage({
@@ -205,6 +213,7 @@ export function createApp(cfg: Config) {
           name: t?.name,
           days: t ? Math.floor((t.expires_at - Date.now()) / 86400000) : undefined,
         },
+        facebook: { configured: !!cfg.facebook, pages: fb?.pages.map((p) => p.name) },
         whatsapp,
         sessions: store.sessions(),
       })
@@ -244,6 +253,36 @@ export function createApp(cfg: Config) {
       res.redirect(303, "/admin?ok=linkedin");
     } catch (e: any) {
       html(res, messagePage("Échec de la connexion LinkedIn", e?.message ?? String(e), { href: "/admin", label: "Retour" }), 502);
+    }
+  });
+
+  const facebookRedirect = new URL("/admin/facebook/callback", cfg.publicUrl).href;
+  app.get("/admin/facebook/connect", requireSession, (_req, res) => {
+    if (!cfg.facebook) return html(res, messagePage("Facebook non configuré", "Ajoute FACEBOOK_APP_ID et FACEBOOK_APP_SECRET dans .env."), 500);
+    const now = Date.now();
+    for (const [k, exp] of facebookStates) if (exp < now) facebookStates.delete(k);
+    const state = randomToken(18);
+    facebookStates.set(state, now + 10 * 60_000);
+    res.redirect(302, facebookAuthUrl({ appId: cfg.facebook.appId, configId: cfg.facebook.configId, redirectUri: facebookRedirect, state }));
+  });
+  app.get("/admin/facebook/callback", requireSession, async (req, res) => {
+    const back = { href: "/admin", label: "Retour" };
+    const state = String(req.query.state ?? "");
+    const exp = facebookStates.get(state);
+    facebookStates.delete(state);
+    if (!cfg.facebook || !exp || exp < Date.now()) return html(res, messagePage("Lien expiré", "Relance la connexion Facebook.", back), 400);
+    if (req.query.error) return html(res, messagePage("Facebook a refusé", String(req.query.error_description ?? req.query.error), back), 400);
+    try {
+      const account = await exchangeFacebookCode({
+        code: String(req.query.code ?? ""),
+        redirectUri: facebookRedirect,
+        appId: cfg.facebook.appId,
+        appSecret: cfg.facebook.appSecret,
+      });
+      console.log(`[facebook] connected, ${account.pages.length} page(s)`);
+      res.redirect(303, "/admin?ok=facebook");
+    } catch (e: any) {
+      html(res, messagePage("Échec de la connexion Facebook", e?.message ?? String(e), back), 502);
     }
   });
 
@@ -307,6 +346,7 @@ export function createApp(cfg: Config) {
   function buildMcpServer() {
     const server = new McpServer({ name: "brightky-connectors", version: VERSION }, { instructions: INSTRUCTIONS });
     registerLinkedInTools(server, media);
+    if (cfg.facebook) registerFacebookTools(server, media);
     if (cfg.bridge && waDb) {
       registerWhatsAppTools(server, { ...media, bridgeUrl: cfg.bridge.url, bridgeToken: cfg.bridge.token, db: waDb, fileLink });
     }

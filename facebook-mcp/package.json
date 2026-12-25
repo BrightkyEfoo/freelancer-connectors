@@ -1,0 +1,28 @@
+{
+  "name": "facebook-mcp",
+  "version": "0.1.0",
+  "description": "MCP tools to publish on your Facebook Pages from Claude (used by the gateway)",
+  "scripts": {
+    "build": "tsc"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  },
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    "./lib": "./dist/facebook.js",
+    "./store": "./dist/store.js",
+    "./tools": "./dist/tools.js",
+    "./oauth": "./dist/oauth.js"
+  }
+}
