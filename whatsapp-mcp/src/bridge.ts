@@ -32,6 +32,7 @@ import qrcode from "qrcode-terminal";
 import { openDb } from "./db.js";
 import { channelNameOf, createChannelNamer } from "./newsletters.js";
 import { createRestartNotice } from "./restart-notice.js";
+import { createStatusPublisher } from "./status.js";
 import { AUTH_DB_PATH, BRIDGE_FILE, DIR } from "./paths.js";
 
 const PORT = Number(process.env.WHATSAPP_BRIDGE_PORT ?? 8766);
@@ -284,6 +285,32 @@ function checkLimits(to: string, allowNew: boolean) {
     );
 }
 
+/** One send at a time, spaced out. Shared by messages and statuses. */
+function enqueue<T>(job: () => Promise<T>): Promise<T> {
+  const p = queue.then(async () => {
+    const wait = lastSend + MIN_GAP_MS + Math.random() * 3000 - Date.now();
+    if (wait > 0) await sleep(wait);
+    const result = await job();
+    lastSend = Date.now();
+    return result;
+  });
+  queue = p.catch(() => undefined);
+  return p;
+}
+
+function connectedSocket(): WASocket {
+  if (!sock || status.state !== "connected") throw new Error(`WhatsApp is not connected (state: ${status.state}).`);
+  return sock;
+}
+
+// Statuses reach many people at once: they have their own, lower, daily limit.
+const statuses = createStatusPublisher({
+  db,
+  socket: connectedSocket,
+  enqueue,
+  dailyLimit: Number(process.env.WHATSAPP_STATUS_DAILY_LIMIT ?? 5),
+});
+
 // ---------- local HTTP API (127.0.0.1 only, bearer token) ----------
 const MIME: Record<string, string> = {
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif",
@@ -299,8 +326,7 @@ const EXT_OF: Record<string, string> = Object.fromEntries(Object.entries(MIME).m
 interface SendReq { to: string; text?: string; media_path?: string; as_document?: boolean; voice_note?: boolean; allow_new_contact?: boolean }
 
 async function send(r: SendReq) {
-  if (!sock || status.state !== "connected") throw new Error(`WhatsApp is not connected (state: ${status.state}).`);
-  const s = sock;
+  const s = connectedSocket();
   checkLimits(r.to, !!r.allow_new_contact);
   let content: any;
   if (r.media_path) {
@@ -318,9 +344,7 @@ async function send(r: SendReq) {
     content = { text: r.text };
   }
   // One message at a time, spaced out, with a human-like "typing..." first.
-  const job = queue.then(async () => {
-    const wait = lastSend + MIN_GAP_MS + Math.random() * 3000 - Date.now();
-    if (wait > 0) await sleep(wait);
+  return enqueue(async () => {
     try {
       await s.presenceSubscribe(r.to);
       await s.sendPresenceUpdate(r.media_path ? "paused" : "composing", r.to);
@@ -330,13 +354,23 @@ async function send(r: SendReq) {
       /* presence is cosmetic */
     }
     const sent = await s.sendMessage(r.to, content);
-    lastSend = Date.now();
     logSend.run(Math.floor(Date.now() / 1000), r.to);
     if (sent) tx(() => saveMessage(sent, false));
     return { id: sent?.key.id, to: sent?.key.remoteJid ?? r.to };
   });
-  queue = job.catch(() => undefined);
-  return job;
+}
+
+interface StatusReq { text?: string; media_path?: string; background?: string; font?: number }
+
+async function publishStatus(r: StatusReq) {
+  let media;
+  if (r.media_path) {
+    const mimetype = MIME[extname(r.media_path).toLowerCase()];
+    const kind = mimetype === "video/mp4" ? "video" : mimetype === "image/jpeg" || mimetype === "image/png" ? "image" : null;
+    if (!kind) throw new Error("A status takes a JPG or PNG image, or an MP4 video.");
+    media = { kind, mimetype, data: await readFile(r.media_path) } as const;
+  }
+  return statuses.publish({ text: r.text, media, background: r.background, font: r.font });
 }
 
 const getRaw = db.prepare(`SELECT raw, type FROM messages WHERE id = ? AND (? IS NULL OR chat_jid = ?)`);
@@ -391,6 +425,15 @@ async function main() {
         const body = JSON.parse(raw || "{}") as SendReq;
         if (!body.to) return reply(400, { error: "missing 'to'" });
         return reply(200, await send(body));
+      }
+      if (req.method === "GET" && req.url === "/statuses") return reply(200, await statuses.overview());
+      if (req.method === "POST" && (req.url === "/statuses" || req.url === "/statuses/delete")) {
+        let raw = "";
+        for await (const chunk of req) raw += chunk;
+        const body = JSON.parse(raw || "{}");
+        if (req.url === "/statuses") return reply(200, await publishStatus(body));
+        if (!body.id) return reply(400, { error: "missing 'id'" });
+        return reply(200, await statuses.remove(String(body.id)));
       }
       if (req.method === "POST" && req.url === "/media") {
         let raw = "";
