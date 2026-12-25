@@ -1,6 +1,6 @@
 # gateway
 
-Serveur MCP distant qui expose les outils de [`linkedin-mcp`](../linkedin-mcp/) et [`whatsapp-mcp`](../whatsapp-mcp/) en **Streamable HTTP**, avec son propre serveur **OAuth 2.1** pour un seul utilisateur (DCR + PKCE, login mot de passe + TOTP). Ajoute `https://mcp.<domaine>/mcp` comme connecteur personnalisé dans Claude et les outils sont disponibles partout.
+Serveur MCP distant qui expose les outils de [`linkedin-mcp`](../linkedin-mcp/), [`facebook-mcp`](../docs/FACEBOOK.md) et [`whatsapp-mcp`](../whatsapp-mcp/) en **Streamable HTTP**, avec son propre serveur **OAuth 2.1** pour un seul utilisateur (DCR + PKCE, login mot de passe + TOTP). Ajoute `https://mcp.<domaine>/mcp` comme connecteur personnalisé dans Claude et les outils sont disponibles partout.
 
 Déploiement : voir [docs/DEPLOIEMENT-VPS.md](../docs/DEPLOIEMENT-VPS.md).
 
@@ -11,7 +11,7 @@ Déploiement : voir [docs/DEPLOIEMENT-VPS.md](../docs/DEPLOIEMENT-VPS.md).
 | `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` | découverte OAuth |
 | `/register`, `/authorize`, `/token`, `/revoke` | OAuth 2.1 |
 | `/login`, `/consent` | connexion admin (mot de passe + TOTP) et autorisation |
-| `/admin` | état LinkedIn / WhatsApp, reconnexion LinkedIn, QR WhatsApp, déconnexion des apps |
+| `/admin` | état LinkedIn / Facebook / WhatsApp, connexion LinkedIn et Facebook, QR WhatsApp, déconnexion des apps |
 | `/files/<id>` | liens signés (15 min) vers les médias WhatsApp reçus |
 | `/healthz` | supervision |
 

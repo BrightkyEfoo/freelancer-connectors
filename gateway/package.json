@@ -1,7 +1,7 @@
 {
   "name": "gateway",
   "version": "1.0.0",
-  "description": "Remote MCP gateway: LinkedIn + WhatsApp connectors over Streamable HTTP, protected by single-user OAuth 2.1",
+  "description": "Remote MCP gateway: LinkedIn, Facebook and WhatsApp connectors over Streamable HTTP, protected by single-user OAuth 2.1",
   "type": "module",
   "private": true,
   "main": "dist/main.js",
@@ -17,6 +17,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "express": "^5.1.0",
+    "facebook-mcp": "*",
     "linkedin-mcp": "*",
     "qrcode": "^1.5.4",
     "whatsapp-mcp": "*",

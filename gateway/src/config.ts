@@ -14,6 +14,8 @@ export interface Config {
   sessionSecret: string;
   bridge: { url: string; token: string } | null;
   linkedin: { clientId: string; clientSecret: string } | null;
+  facebook: { appId: string; appSecret: string; configId?: string } | null;
+  privacyContact: string | null;
   mediaMaxBytes: number;
   extraRedirectUris: string[];
   trustProxy: string | number | boolean;
@@ -57,6 +59,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       env.LINKEDIN_CLIENT_ID && env.LINKEDIN_CLIENT_SECRET
         ? { clientId: env.LINKEDIN_CLIENT_ID, clientSecret: env.LINKEDIN_CLIENT_SECRET }
         : null,
+    facebook:
+      env.FACEBOOK_APP_ID?.trim() && env.FACEBOOK_APP_SECRET?.trim()
+        ? {
+            appId: env.FACEBOOK_APP_ID.trim(),
+            appSecret: env.FACEBOOK_APP_SECRET.trim(),
+            configId: env.FACEBOOK_LOGIN_CONFIG_ID?.trim() || undefined,
+          }
+        : null,
+    privacyContact: env.PRIVACY_CONTACT?.trim() || null,
     mediaMaxBytes: Number(env.MEDIA_MAX_MB ?? 300) * 1024 * 1024,
     extraRedirectUris: (env.ALLOWED_REDIRECT_URIS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
     trustProxy: /^\d+$/.test(trust) ? Number(trust) : trust === "true" ? true : trust === "false" ? false : trust,
