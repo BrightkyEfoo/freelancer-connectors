@@ -87,7 +87,7 @@ export function adminPage(v: AdminView): string {
     ? `<p class="bad">BRIDGE_TOKEN manquant dans .env.</p>`
     : v.whatsapp.error
       ? `<p class="bad">Bridge injoignable : ${e(v.whatsapp.error)}</p>`
-      : `<p>${v.whatsapp.state === "connected" ? `<span class="ok">Connecté</span> ${e(v.whatsapp.me ?? "")}` : `<span class="warn">${e(v.whatsapp.state ?? "inconnu")}</span>`}</p>
+      : `<p>${v.whatsapp.state === "connected" ? `<span class="ok">Connecté</span> ${e(v.whatsapp.me ?? "")}` : `<span class="warn">${e(whatsappState(v.whatsapp.state))}</span>`}</p>
 ${v.whatsapp.startedAt ? `<p class="muted">Dernier redémarrage du bridge : ${fmt(Date.parse(v.whatsapp.startedAt))}${v.whatsapp.revision ? ` (version ${e(v.whatsapp.revision)})` : ""}</p>` : ""}
 <a class="btn secondary" href="/admin/whatsapp">${v.whatsapp.state === "connected" ? "Détails" : "Lier WhatsApp (QR ou code)"}</a>`;
   const rows = v.sessions.length
@@ -106,16 +106,30 @@ ${v.whatsapp.startedAt ? `<p class="muted">Dernier redémarrage du bridge : ${fm
   );
 }
 
-export function whatsappPage(o: { csrf: string; state: string; me?: string; qrSvg?: string; pairCode?: string; error?: string }): string {
+const WA_STATES: Record<string, string> = {
+  starting: "démarrage",
+  waiting_for_qr: "en attente du scan du QR",
+  connected: "connecté",
+  reconnecting: "reconnexion en cours",
+  logged_out: "déconnecté par WhatsApp, il faut relier le téléphone avec un nouveau QR",
+  replaced: "la même session est utilisée ailleurs (un autre bridge tourne, par exemple sur ton Mac). Arrête-le avant de reconnecter",
+  forbidden: "WhatsApp refuse ce compte. Vérifie d'abord sur ton téléphone qu'il n'est pas restreint",
+  qr_expired: "QR expiré, demandes-en un nouveau",
+};
+export const whatsappState = (s?: string) => WA_STATES[s ?? ""] ?? s ?? "inconnu";
+
+export function whatsappPage(o: { csrf: string; state: string; me?: string; lastError?: string; qrSvg?: string; pairCode?: string; error?: string }): string {
   const linked = o.state === "connected";
   return layout(
     "WhatsApp",
     `<div class="card"><h1>WhatsApp</h1>
 ${o.error ? `<p class="err">${e(o.error)}</p>` : ""}
-${linked ? `<p class="ok">Connecté ${e(o.me ?? "")}</p>` : `<p>État : <b>${e(o.state)}</b>. La page se rafraîchit toute seule.</p>`}
+${linked ? `<p class="ok">Connecté ${e(o.me ?? "")}</p>` : `<p>État : <b>${e(whatsappState(o.state))}</b>.</p>${o.lastError ? `<p class="muted">Dernière erreur : ${e(o.lastError)}</p>` : ""}<p class="muted">La page se rafraîchit toute seule.</p>`}
 ${!linked && o.qrSvg ? `<p>Sur ton téléphone : WhatsApp › Réglages › Appareils connectés › Connecter un appareil, puis scanne :</p><div class="qr">${o.qrSvg}</div>` : ""}
 ${o.pairCode ? `<p>Code de liaison : <code style="font-size:22px">${e(o.pairCode)}</code><br><span class="muted">WhatsApp › Appareils connectés › Connecter avec le numéro de téléphone.</span></p>` : ""}
-${!linked ? `<form method="post" action="/admin/whatsapp/pair"><input type="hidden" name="csrf" value="${e(o.csrf)}">
+${!linked && !o.qrSvg && !["injoignable", "starting"].includes(o.state) ? `<form method="post" action="/admin/whatsapp/relink"><input type="hidden" name="csrf" value="${e(o.csrf)}"><button>Relier avec un nouveau QR</button><p class="muted">Tes messages déjà enregistrés sont gardés.</p></form>
+<form method="post" action="/admin/whatsapp/reconnect"><input type="hidden" name="csrf" value="${e(o.csrf)}"><button class="secondary">Réessayer avec la session actuelle</button></form>` : ""}
+${!linked && o.qrSvg ? `<form method="post" action="/admin/whatsapp/pair"><input type="hidden" name="csrf" value="${e(o.csrf)}">
 <label for="ph">Ou recevoir un code de liaison pour le numéro (avec indicatif, ex. 237…)</label><input id="ph" name="phone" inputmode="tel" required>
 <button class="secondary">Obtenir un code</button></form>` : ""}
 <a class="btn secondary" href="/admin">Retour</a></div>`,

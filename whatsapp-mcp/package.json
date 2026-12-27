@@ -32,6 +32,7 @@
     "./tools": "./dist/tools.js",
     "./newsletters": "./dist/newsletters.js",
     "./restart-notice": "./dist/restart-notice.js",
+    "./connection": "./dist/connection.js",
     "./status": "./dist/status.js"
   }
 }

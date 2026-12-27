@@ -262,7 +262,7 @@ On garde le dossier `~/Desktop/warap/freelancer-connectors` comme mode de secour
 | Logs | `docker compose logs -f gateway` / `docker compose logs -f whatsapp-bridge` |
 | Redémarrer | `docker compose restart gateway` (le bridge seulement si nécessaire : chaque reconnexion est visible côté WhatsApp) |
 | Token LinkedIn expiré (60 jours, prochain vers le **18/02/2027**) | ouvrir `https://mcp.<domaine>/admin` > « Reconnecter LinkedIn » |
-| WhatsApp déconnecté (`logged_out`) | `docker compose stop whatsapp-bridge && rm data/whatsapp/auth.db && docker compose up -d whatsapp-bridge`, puis scanner le QR sur `/admin/whatsapp` |
+| WhatsApp déconnecté (`logged_out`) | ouvrir `/admin/whatsapp` > « Relier avec un nouveau QR », puis scanner. L'ancienne session est gardée dans `auth.db.old` |
 | Révoquer l'accès de Claude | `/admin` > « Tout déconnecter », puis se reconnecter depuis claude.ai |
 | Changer le mot de passe | `docker compose run --rm --no-deps gateway node gateway/dist/cli.js hash-password`, remplacer `ADMIN_PASSWORD_HASH` dans `.env`, puis `docker compose up -d gateway` |
 

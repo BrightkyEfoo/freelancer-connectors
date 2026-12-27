@@ -30,11 +30,14 @@ let gw: ReturnType<typeof createApp>;
 
 before(async () => {
   // Fake WhatsApp bridge.
+  let state = "qr";
   bridge = createServer((req, res) => {
     if (req.headers.authorization !== `Bearer ${BRIDGE_TOKEN}`) return res.writeHead(401).end("{}");
     res.writeHead(200, { "Content-Type": "application/json" });
-    if (req.url === "/status") return res.end(JSON.stringify({ state: "qr", since: "now" }));
-    if (req.url === "/qr") return res.end(JSON.stringify({ state: "qr", qr: "2@fake-qr-payload" }));
+    if (req.url === "/status") return res.end(JSON.stringify({ state, since: "now", last_error: "401: <gone>" }));
+    if (req.url === "/qr") return res.end(JSON.stringify({ state, qr: state === "qr" ? "2@fake-qr-payload" : null }));
+    if (req.url === "/relink" && req.method === "POST") state = "qr";
+    if (req.url === "/test-logout") state = "logged_out";
     res.end("{}");
   });
   await new Promise<void>((r) => bridge.listen(0, "127.0.0.1", r));
@@ -262,7 +265,18 @@ test("full flow: discovery, DCR, login + TOTP, consent, token, MCP, refresh rota
   assert.match(admin, /Lier WhatsApp/);
   assert.match(admin, /Claude/);
   const wa = await (await get("/admin/whatsapp", { Cookie: cookie })).text();
-  assert.match(wa, /<svg/);
+  assert.match(wa, /class="qr"><svg/);
+  // Logged out: the page says why and offers a new QR code.
+  const { port } = bridge.address() as AddressInfo;
+  await fetch(`http://127.0.0.1:${port}/test-logout`, { headers: { Authorization: `Bearer ${BRIDGE_TOKEN}` } });
+  const out = await (await get("/admin/whatsapp", { Cookie: cookie })).text();
+  assert.match(out, /déconnecté par WhatsApp/);
+  assert.match(out, /401: &lt;gone&gt;/);
+  assert.match(out, /Relier avec un nouveau QR/);
+  await postForm("/admin/whatsapp/relink", { csrf: "bad" }, { Cookie: cookie });
+  assert.doesNotMatch(await (await get("/admin/whatsapp", { Cookie: cookie })).text(), /class="qr"><svg/, "CSRF checked");
+  assert.equal((await postForm("/admin/whatsapp/relink", { csrf }, { Cookie: cookie })).status, 303);
+  assert.match(await (await get("/admin/whatsapp", { Cookie: cookie })).text(), /class="qr"><svg/);
   const revoke = await postForm("/admin/revoke", { csrf }, { Cookie: cookie });
   assert.equal(revoke.status, 303);
   assert.equal((await mcp(t2.access_token, "tools/list")).status, 401);
