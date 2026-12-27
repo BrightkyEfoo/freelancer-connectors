@@ -295,12 +295,25 @@ export function createApp(cfg: Config) {
         const q = await bridgeCall("/qr");
         if (q.qr) qrSvg = await QRCode.toString(q.qr, { type: "svg", margin: 1, color: { dark: "#0E1330", light: "#FFFFFF" } });
       }
-      html(res, whatsappPage({ csrf, state: s.state, me: s.me, qrSvg, ...extra }));
+      html(res, whatsappPage({ csrf, state: s.state, me: s.me, lastError: s.last_error, qrSvg, ...extra }));
     } catch (e: any) {
       html(res, whatsappPage({ csrf, state: "injoignable", error: e?.message ?? String(e) }), 502);
     }
   }
   app.get("/admin/whatsapp", requireSession, (req, res) => renderWhatsApp(req, res));
+  // relink: new QR code; reconnect: same session again.
+  for (const action of ["relink", "reconnect"] as const) {
+    app.post(`/admin/whatsapp/${action}`, form, async (req, res) => {
+      if (!checkCsrf(req)) return res.redirect(303, "/admin/whatsapp");
+      try {
+        await bridgeCall(`/${action}`, {});
+        console.log(`[whatsapp] ${action} asked from admin`);
+        res.redirect(303, "/admin/whatsapp");
+      } catch (e: any) {
+        await renderWhatsApp(req, res, { error: e?.message ?? String(e) });
+      }
+    });
+  }
   app.post("/admin/whatsapp/pair", form, async (req, res) => {
     if (!checkCsrf(req)) return res.redirect(303, "/admin/whatsapp");
     try {

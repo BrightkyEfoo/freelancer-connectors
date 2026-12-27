@@ -141,7 +141,7 @@ export function registerWhatsAppTools(server: McpServer, options: WhatsAppToolOp
         let st = "bridge not running";
         try {
           const s = await bridge("/status");
-          st = `${s.state}${s.me ? ` as ${s.me}` : ""} since ${s.since}`;
+          st = `${s.state}${s.me ? ` as ${s.me}` : ""} since ${s.since}${s.last_error && s.state !== "connected" ? ` (last error: ${s.last_error})` : ""}`;
         } catch (e: any) {
           st = e.message;
         }

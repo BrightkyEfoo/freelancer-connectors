@@ -9,12 +9,11 @@
  */
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
-import { readFile, writeFile, chmod, mkdir } from "node:fs/promises";
+import { readFile, writeFile, chmod, mkdir, rename, rm } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import makeWASocket, {
   Browsers,
   BufferJSON,
-  DisconnectReason,
   downloadMediaMessage,
   getContentType,
   isJidGroup,
@@ -32,6 +31,7 @@ import qrcode from "qrcode-terminal";
 import { openDb } from "./db.js";
 import { channelNameOf, createChannelNamer } from "./newsletters.js";
 import { createRestartNotice } from "./restart-notice.js";
+import { createConnection } from "./connection.js";
 import { createStatusPublisher } from "./status.js";
 import { AUTH_DB_PATH, BRIDGE_FILE, DIR } from "./paths.js";
 
@@ -75,8 +75,8 @@ const STARTED_AT = new Date(restartNotice.startedAt).toISOString();
 // Channel (@newsletter) names: looked up slowly, see newsletters.ts.
 const channelNames = createChannelNamer({
   db,
-  isConnected: () => !!sock && status.state === "connected",
-  fetchName: async (jid) => channelNameOf(await sock!.newsletterMetadata("jid", jid)),
+  isConnected: () => connection.status().state === "connected",
+  fetchName: async (jid) => channelNameOf(await connectedSocket().newsletterMetadata("jid", jid)),
   log,
 });
 
@@ -164,28 +164,16 @@ function tx(fn: () => void) {
 }
 
 // ---------- socket ----------
-let sock: WASocket | null = null;
-let closeAuth: (() => void) | undefined;
-let status: { state: string; me?: string; qr?: string; since: string; started_at: string; revision?: string } = {
-  state: "starting", since: new Date().toISOString(), started_at: STARTED_AT, revision: process.env.DEPLOY_REVISION?.trim() || undefined,
-};
-const setStatus = (state: string, extra: object = {}) =>
-  (status = { state, since: new Date().toISOString(), started_at: STARTED_AT, revision: status.revision, ...extra });
-
-async function start() {
-  closeAuth?.();
+async function open() {
   const { state, saveCreds, close } = await useSqliteAuthState({ dbPath: AUTH_DB_PATH, driver: "node:sqlite" });
-  closeAuth = close;
-  sock = makeWASocket({
+  const s = makeWASocket({
     auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
     logger,
     browser: Browsers.macOS("Desktop"),
     syncFullHistory: true,
     markOnlineOnConnect: false, // don't change your "online" status or notifications on the phone
   });
-  const s = sock;
-
-  s.ev.on("creds.update", saveCreds);
+  s.ev.on("creds.update", () => saveCreds().catch((e: any) => log("Session not saved:", e?.message ?? e)));
 
   if (PAIR_NUMBER && !state.creds.registered) {
     setTimeout(async () => {
@@ -197,51 +185,52 @@ async function start() {
       }
     }, 3000);
   }
+  storeEvents(s);
+  return { sock: s, close };
+}
 
-  s.ev.on("connection.update", async (u) => {
-    if (u.qr && !PAIR_NUMBER) {
-      setStatus("waiting_for_qr", { qr: u.qr });
-      log("Scan this QR code: WhatsApp > Settings > Linked devices > Link a device");
-      qrcode.generate(u.qr, { small: true });
-    }
-    if (u.connection === "open") {
-      setStatus("connected", { me: s.user?.id });
-      log(`Connected as ${s.user?.name ?? ""} (${s.user?.id})`);
-      try {
-        const groups = await s.groupFetchAllParticipating();
-        tx(() => Object.values(groups).forEach((g) => upsertChat.run(g.id, g.subject, 1, null, 0, null)));
-      } catch (e: any) {
-        log("Could not fetch groups:", e?.message ?? e);
-      }
-      // Tell the user, in their own chat, that the bridge restarted. Not a message to a
-      // contact: outside the send queue and the daily count (`sends`).
-      const notice = restartNotice.take();
-      if (notice && s.user?.id) {
-        setTimeout(() => {
-          s.sendMessage(jidNormalizedUser(s.user!.id), { text: notice }).catch((e: any) => log("Restart notice not sent:", e?.message ?? e));
-        }, 5000);
-      }
-      // Catch-up: stored channels still showing their id instead of a name.
-      void channelNames.catchUp();
-    }
-    if (u.connection === "close") {
-      const code = (u.lastDisconnect?.error as any)?.output?.statusCode;
-      if (code === DisconnectReason.loggedOut) {
-        setStatus("logged_out");
-        log("Logged out from the phone. Delete", AUTH_DB_PATH, "and run the bridge again to relink.");
-        process.exit(1);
-      }
-      if (code === DisconnectReason.connectionReplaced) {
-        setStatus("replaced");
-        log("Another bridge instance took over this session. Stopping this one.");
-        process.exit(1);
-      }
-      setStatus("reconnecting");
-      log(`Connection closed (${code ?? "unknown"}), reconnecting...`);
-      setTimeout(() => start().catch((e) => log("Restart failed:", e)), code === DisconnectReason.restartRequired ? 0 : 3000);
-    }
-  });
+async function onOpen(s: WASocket) {
+  // Tell the user, in their own chat, that the bridge restarted. Not a message to a
+  // contact: outside the send queue and the daily count (`sends`).
+  const notice = restartNotice.take();
+  if (notice && s.user?.id) {
+    setTimeout(() => {
+      s.sendMessage(jidNormalizedUser(s.user!.id), { text: notice }).catch((e: any) => log("Restart notice not sent:", e?.message ?? e));
+    }, 5000);
+  }
+  try {
+    const groups = await s.groupFetchAllParticipating();
+    tx(() => Object.values(groups).forEach((g) => upsertChat.run(g.id, g.subject, 1, null, 0, null)));
+  } catch (e: any) {
+    log("Could not fetch groups:", e?.message ?? e);
+  }
+  // Catch-up: stored channels still showing their id instead of a name.
+  void channelNames.catchUp();
+}
 
+/** Keep the old session next to the new one (auth.db.old) rather than deleting it. */
+async function archiveSession() {
+  for (const suffix of ["", "-wal", "-shm"]) {
+    await rm(`${AUTH_DB_PATH}.old${suffix}`, { force: true });
+    await rename(AUTH_DB_PATH + suffix, `${AUTH_DB_PATH}.old${suffix}`).catch((e) => {
+      if (e?.code !== "ENOENT") throw e;
+    });
+  }
+}
+
+const connection = createConnection({
+  open,
+  archiveSession,
+  onOpen,
+  onQr: (qr) => {
+    if (PAIR_NUMBER) return;
+    log("Scan this QR code: WhatsApp > Settings > Linked devices > Link a device");
+    qrcode.generate(qr, { small: true });
+  },
+  log,
+});
+
+function storeEvents(s: WASocket) {
   s.ev.on("messaging-history.set", ({ chats, contacts, messages, lidPnMappings, progress }) => {
     tx(() => {
       chats.forEach(saveChat);
@@ -299,7 +288,9 @@ function enqueue<T>(job: () => Promise<T>): Promise<T> {
 }
 
 function connectedSocket(): WASocket {
-  if (!sock || status.state !== "connected") throw new Error(`WhatsApp is not connected (state: ${status.state}).`);
+  const sock = connection.socket();
+  const { state } = connection.status();
+  if (!sock || state !== "connected") throw new Error(`WhatsApp is not connected (state: ${state}).`);
   return sock;
 }
 
@@ -376,12 +367,11 @@ async function publishStatus(r: StatusReq) {
 const getRaw = db.prepare(`SELECT raw, type FROM messages WHERE id = ? AND (? IS NULL OR chat_jid = ?)`);
 
 async function fetchMedia(id: string, chat?: string) {
-  if (!sock || status.state !== "connected") throw new Error(`WhatsApp is not connected (state: ${status.state}).`);
+  const s = connectedSocket();
   const row = getRaw.get(id, chat ?? null, chat ?? null) as any;
   if (!row) throw new Error(`No message with id ${id}.`);
   if (!row.raw) throw new Error("This message has no downloadable media.");
   const msg: WAMessage = JSON.parse(row.raw, BufferJSON.reviver);
-  const s = sock;
   const buf = await downloadMediaMessage(msg, "buffer", {}, { reuploadRequest: s.updateMediaMessage, logger });
   const content: any = normalizeMessageContent(msg.message);
   const type = getContentType(content)!;
@@ -409,15 +399,22 @@ async function main() {
     };
     if (req.headers.authorization !== `Bearer ${token}`) return reply(401, { error: "unauthorized" });
     try {
-      if (req.method === "GET" && req.url === "/status") return reply(200, { ...status, qr: undefined });
-      if (req.method === "GET" && req.url === "/qr") return reply(200, { state: status.state, qr: status.qr ?? null });
+      if (req.method === "GET" && req.url === "/status") return reply(200, { ...connection.status(), qr: undefined, started_at: STARTED_AT, revision: process.env.DEPLOY_REVISION?.trim() || undefined });
+      if (req.method === "GET" && req.url === "/qr") return reply(200, { state: connection.status().state, qr: connection.status().qr ?? null });
       if (req.method === "POST" && req.url === "/pair") {
         let raw = "";
         for await (const chunk of req) raw += chunk;
         const phone = String(JSON.parse(raw || "{}").phone ?? "").replace(/\D/g, "");
+        const sock = connection.socket();
         if (!sock || !phone) return reply(400, { error: "missing phone, or bridge not started" });
-        if (status.state === "connected") return reply(409, { error: "already linked" });
+        if (connection.status().state === "connected") return reply(409, { error: "already linked" });
         return reply(200, { code: await sock.requestPairingCode(phone) });
+      }
+      if (req.method === "POST" && (req.url === "/relink" || req.url === "/reconnect")) {
+        req.resume();
+        if (connection.status().state === "connected") return reply(409, { error: "already linked" });
+        await (req.url === "/relink" ? connection.relink() : connection.reconnect());
+        return reply(200, { state: connection.status().state });
       }
       if (req.method === "POST" && req.url === "/send") {
         let raw = "";
@@ -451,12 +448,9 @@ async function main() {
   // Clean shutdown so `docker stop` / pm2 never leave auth.db half-written.
   const stop = (sig: string) => {
     log(`${sig} received, closing WhatsApp session...`);
-    try {
-      sock?.end(undefined);
-    } catch {}
+    connection.stop();
     setTimeout(() => {
       try {
-        closeAuth?.();
         db.close();
       } catch {}
       process.exit(0);
@@ -465,7 +459,19 @@ async function main() {
   process.once("SIGTERM", () => stop("SIGTERM"));
   process.once("SIGINT", () => stop("SIGINT"));
 
-  await start();
+  // Whatever happens on the WhatsApp side, keep answering the admin page.
+  process.on("unhandledRejection", (e: any) => {
+    log("Unhandled error:", e?.stack ?? e);
+    connection.failed(String(e?.message ?? e), false);
+  });
+  process.on("uncaughtException", (e: any) => {
+    log("Unexpected error:", e?.stack ?? e);
+    // The API port is taken: nothing can work, let the supervisor restart us.
+    if (e?.syscall === "listen") process.exit(1);
+    connection.failed(String(e?.message ?? e), true);
+  });
+
+  await connection.start();
 }
 
 main().catch((e) => {

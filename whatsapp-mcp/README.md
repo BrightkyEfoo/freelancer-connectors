@@ -83,6 +83,6 @@ Aucun outil ne peut garantir à 100 % que WhatsApp ne bloquera pas un numéro. L
 
 ## Bon à savoir
 - Les messages reçus pendant que le bridge est arrêté sont rattrapés à la reconnexion, dans la limite de ce que WhatsApp renvoie.
-- Si tu supprimes l'appareil lié sur ton téléphone, le bridge s'arrête. Supprime alors `~/.config/freelancer-connectors/whatsapp/auth.db` et relance `npm run bridge` pour relier à nouveau.
+- Si tu supprimes l'appareil lié sur ton téléphone, le bridge reste en marche mais déconnecté. Sur le VPS, clique sur « Relier avec un nouveau QR » dans `/admin/whatsapp`. En local, arrête le bridge, supprime `~/.config/freelancer-connectors/whatsapp/auth.db` et relance `npm run bridge`.
 - Un seul bridge à la fois par compte.
 - Le compteur de non lus est une approximation. Il se remet à zéro quand tu lis la discussion sur ton téléphone.
